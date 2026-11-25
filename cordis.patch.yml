@@ -1,0 +1,3 @@
+- insert:
+    - id: bulk-update
+      name: '@local/dsh-plugin-bulk-update'

@@ -1,0 +1,596 @@
+window.__ModuleLoader__.load({
+  id: '@local/dsh-plugin-bulk-update',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const NS = 'bulkUpdate'
+    const LAST_RUN_KEY = 'bulkUpdate:lastRun'
+
+    const dictionaries = {
+      zh: {
+        title: 'Plugins批量更新',
+        subtitle: '一次检查并更新所有可从 npm 或插件索引升级的插件。更新逻辑与插件页的单个更新一致。',
+        recheck: '重新检查',
+        checking: '检查中…',
+        selectAll: '全选',
+        selected: (n) => `已选 ${n} 个`,
+        update: (n) => `更新 ${n} 个插件`,
+        colName: '插件',
+        colCurrent: '当前版本',
+        colTarget: '目标版本',
+        colSource: '来源',
+        colStatus: '状态',
+        sourceRegistry: 'npm',
+        sourceGit: (index) => `Git · ${index}`,
+        sourceGitUnknown: 'Git',
+        statusChecking: '检查中…',
+        statusUpdate: '可更新',
+        statusCurrent: '已是最新',
+        statusRefused: '无法更新',
+        statusError: '检查失败',
+        statusPending: '等待检查',
+        empty: '没有可批量更新的插件。',
+        emptyHint: '只有从 npm（registry）或 Git 安装的非内置插件才有更新入口。',
+        errorTitle: '检查失败',
+        checkedAt: (time) => `上次检查：${time}`,
+        notChecked: '尚未检查',
+        gitPending: '需要插件索引',
+        confirmTitle: (n) => `更新 ${n} 个插件`,
+        confirmBody: '将按上表顺序逐个更新。每个插件都会走与插件页相同的检查、移除、安装步骤；某一个失败不会影响后面的插件。',
+        confirmStart: '开始更新',
+        confirmCancel: '取消',
+        runningTitle: (done, total) => `正在更新 ${done}/${total}`,
+        stepChecking: '检查中…',
+        stepRemoving: '移除中…',
+        stepInstalling: '安装中…',
+        stepRestoring: '恢复旧版本…',
+        rowUpdated: '已更新',
+        rowRestart: '已更新，需重启',
+        rowFailed: '更新失败',
+        rowCancelled: '已取消',
+        doneTitle: (ok, fail, restart) => fail === 0 ? (restart === 0 ? `全部 ${ok} 个插件已更新` : `${ok} 个插件已更新，${restart} 个需要重启后生效`) : `${ok} 个成功，${fail} 个失败`,
+        doneAutoReload: '页面将在 2 秒后自动刷新…',
+        refreshPage: '刷新页面',
+        runAgain: '返回列表',
+        cancelRun: '取消',
+        cancelledHint: '其余插件未更新。',
+        reloadHint: '已完成，刷新页面以加载新版本。',
+        lastRunTitle: '上次批量更新',
+      },
+      en: {
+        title: 'Bulk plugin updates',
+        subtitle: 'Check and update every plugin once, using the same rules as the single update on the Plugins page.',
+        recheck: 'Check again',
+        checking: 'Checking…',
+        selectAll: 'Select all',
+        selected: (n) => `${n} selected`,
+        update: (n) => `Update ${n} plugin${n === 1 ? '' : 's'}`,
+        colName: 'Plugin',
+        colCurrent: 'Installed',
+        colTarget: 'Target',
+        colSource: 'Source',
+        colStatus: 'Status',
+        sourceRegistry: 'npm',
+        sourceGit: (index) => `Git · ${index}`,
+        sourceGitUnknown: 'Git',
+        statusChecking: 'Checking…',
+        statusUpdate: 'Update available',
+        statusCurrent: 'Up to date',
+        statusRefused: 'Not updatable',
+        statusError: 'Check failed',
+        statusPending: 'Waiting',
+        empty: 'No plugins to update in bulk.',
+        emptyHint: 'Only third-party plugins installed from npm (registry) or Git can be updated.',
+        errorTitle: 'Check failed',
+        checkedAt: (time) => `Last check: ${time}`,
+        notChecked: 'Not checked yet',
+        gitPending: 'Needs a plugin index',
+        confirmTitle: (n) => `Update ${n} plugin${n === 1 ? '' : 's'}`,
+        confirmBody: 'Plugins are updated one after another. Each one runs the same check, remove and install steps as the single update on the Plugins page; one failure does not stop the rest.',
+        confirmStart: 'Start update',
+        confirmCancel: 'Cancel',
+        runningTitle: (done, total) => `Updating ${done}/${total}`,
+        stepChecking: 'Checking…',
+        stepRemoving: 'Removing…',
+        stepInstalling: 'Installing…',
+        stepRestoring: 'Restoring previous version…',
+        rowUpdated: 'Updated',
+        rowRestart: 'Updated, restart needed',
+        rowFailed: 'Update failed',
+        rowCancelled: 'Cancelled',
+        doneTitle: (ok, fail, restart) => fail === 0 ? (restart === 0 ? `All ${ok} plugins updated` : `${ok} plugins updated, ${restart} need a restart`) : `${ok} succeeded, ${fail} failed`,
+        doneAutoReload: 'The page will reload in 2 seconds…',
+        refreshPage: 'Reload page',
+        runAgain: 'Back to list',
+        cancelRun: 'Cancel',
+        cancelledHint: 'The remaining plugins were not updated.',
+        reloadHint: 'Done. Reload the page to load the new versions.',
+        lastRunTitle: 'Last bulk update',
+      },
+    }
+
+    // Rule copied from the official manager store (manager-store.ts:350-362) and the
+    // marketplace discovery page (DiscoverSection.tsx:77-91), so a bulk target is
+    // exactly the version the single-plugin Update button would offer.
+    function installable(version) {
+      return version.bundle === true && version.incompatible === undefined
+    }
+
+    function updateTarget(list) {
+      if (list.status !== 'listed') return undefined
+      return list.versions.find(version => installable(version) && version.deprecated === undefined && !version.prerelease)
+    }
+
+    function prerelease(version) {
+      return version.split('+')[0].includes('-')
+    }
+
+    function presentedVersion(entry) {
+      return entry.versions.find(version => version.version === entry.defaultVersion) || entry.versions[0]
+    }
+
+    function gitUpdateTarget(entry) {
+      const canUpdate = version => version.update === true && (version.compatibility === undefined || version.compatibility.compatible === true || version.compatibility.exempted === true)
+      const presented = presentedVersion(entry)
+      if (presented !== undefined && canUpdate(presented)) return presented
+      return entry.versions.find(version => canUpdate(version) && !prerelease(version.version))
+    }
+
+    function messageOf(error) {
+      if (error === undefined || error === null) return 'unknown error'
+      if (typeof error === 'string') return error
+      return error.message === undefined ? String(error) : error.message
+    }
+
+    function labelOf(title) {
+      if (typeof title === 'string') return title
+      return title === undefined || title === null ? undefined : title.zh ?? title.en
+    }
+
+    function readLastRun() {
+      try {
+        const raw = sessionStorage.getItem(LAST_RUN_KEY)
+        if (raw === null) return undefined
+        sessionStorage.removeItem(LAST_RUN_KEY)
+        return JSON.parse(raw)
+      } catch (error) {
+        return undefined
+      }
+    }
+
+    function createStore() {
+      let state = {
+        phase: 'idle',
+        rows: [],
+        selected: {},
+        error: undefined,
+        checkedAt: undefined,
+        checking: false,
+        run: undefined,
+        summary: undefined,
+        lastRun: readLastRun(),
+      }
+      const listeners = new Set()
+      return {
+        get() { return state },
+        subscribe(fn) {
+          listeners.add(fn)
+          return () => { listeners.delete(fn) }
+        },
+        patch(next) {
+          state = { ...state, ...next }
+          for (const fn of [...listeners]) fn()
+        },
+      }
+    }
+
+    function createController(ctx, t) {
+      const store = createStore()
+      let generation = 0
+
+      function patchRow(index, patch) {
+        const rows = store.get().rows.slice()
+        rows[index] = { ...rows[index], ...patch }
+        store.patch({ rows })
+      }
+
+      function applyDefaultSelection(rows) {
+        const selected = {}
+        for (const row of rows) if (row.phase === 'update') selected[row.name] = true
+        store.patch({ selected })
+      }
+
+      async function loadGitEntries() {
+        const answer = await ctx.remote.pluginMarket.listIndexes()
+        if (!answer.ok) throw new Error(answer.error.message)
+        const indexes = answer.value
+        const entries = new Map()
+        const failures = []
+        for (const index of indexes) {
+          let offset = 0
+          let fetchedAt
+          for (let page = 0; page < 10; page++) {
+            const query = { sort: { kind: 'index' }, offset, limit: 100 }
+            if (fetchedAt !== undefined) query.fetchedAt = fetchedAt
+            const result = await ctx.remote.pluginMarket.search(index.url, query)
+            if (!result.ok) {
+              failures.push(`${index.url}: ${result.error.message}`)
+              break
+            }
+            const value = result.value
+            fetchedAt = value.fetchedAt
+            for (const entry of value.entries) {
+              if (!entries.has(entry.name)) entries.set(entry.name, { entry, label: labelOf(value.title) ?? labelOf(index.title) ?? index.url })
+            }
+            if (value.nextOffset === undefined || value.nextOffset >= value.total) break
+            offset = value.nextOffset
+          }
+        }
+        if (entries.size === 0 && failures.length > 0) throw new Error(failures.join('; '))
+        return entries
+      }
+
+      async function load() {
+        if (store.get().checking) return
+        const token = ++generation
+        store.patch({ checking: true, phase: 'checking', error: undefined, rows: [], selected: {}, summary: undefined, run: undefined })
+        try {
+          const answer = await ctx.remote.pluginManager.listBundles()
+          if (!answer.ok) throw new Error(answer.error.message)
+          const bundles = answer.value.filter(bundle => bundle.installed && bundle.availability === 'profile' && bundle.update !== undefined)
+          if (token !== generation) return
+          const rows = bundles.map(bundle => ({
+            name: bundle.name,
+            version: bundle.version,
+            kind: bundle.update,
+            phase: 'pending',
+            target: undefined,
+            registry: undefined,
+            source: undefined,
+            detail: undefined,
+            runStatus: undefined,
+            runStep: undefined,
+            runError: undefined,
+          }))
+          store.patch({ rows, phase: 'ready' })
+          let gitEntries = new Map()
+          let gitError
+          if (rows.some(row => row.kind === 'git')) {
+            try {
+              gitEntries = await loadGitEntries()
+            } catch (error) {
+              gitError = messageOf(error)
+            }
+          }
+          for (let index = 0; index < rows.length; index++) {
+            if (token !== generation) return
+            const row = rows[index]
+            if (row.kind === 'registry') {
+              patchRow(index, { phase: 'checking' })
+              try {
+                const version = await ctx.remote.pluginManager.listVersions(row.name, {})
+                if (!version.ok) {
+                  patchRow(index, { phase: 'error', detail: version.error.message })
+                } else if (version.value.status !== 'listed') {
+                  patchRow(index, { phase: 'refused', detail: version.value.reason })
+                } else {
+                  const target = updateTarget(version.value)
+                  patchRow(index, target === undefined
+                    ? { phase: 'current', source: t('sourceRegistry') }
+                    : { phase: 'update', source: t('sourceRegistry'), registry: version.value.registry, target: { version: target.version } })
+                }
+              } catch (error) {
+                patchRow(index, { phase: 'error', detail: messageOf(error) })
+              }
+              continue
+            }
+            patchRow(index, { phase: 'checking' })
+            if (gitError !== undefined) {
+              patchRow(index, { phase: 'error', detail: gitError })
+              continue
+            }
+            const hit = gitEntries.get(row.name)
+            if (hit === undefined) {
+              patchRow(index, { phase: 'refused', detail: t('gitPending') })
+              continue
+            }
+            const target = gitUpdateTarget(hit.entry)
+            patchRow(index, target === undefined
+              ? { phase: 'current', source: t('sourceGit')(hit.label) }
+              : { phase: 'update', source: t('sourceGit')(hit.label), target: { version: target.version, spec: target.install.spec } })
+          }
+          if (token !== generation) return
+          applyDefaultSelection(store.get().rows)
+          store.patch({ checking: false, checkedAt: new Date().toISOString() })
+        } catch (error) {
+          if (token !== generation) return
+          store.patch({ checking: false, phase: 'error', error: messageOf(error) })
+        }
+      }
+
+      function toggle(name) {
+        const state = store.get()
+        const selected = { ...state.selected }
+        if (selected[name] === true) delete selected[name]
+        else selected[name] = true
+        store.patch({ selected })
+      }
+
+      function toggleAll() {
+        const state = store.get()
+        const updatable = state.rows.filter(row => row.phase === 'update')
+        const all = updatable.length > 0 && updatable.every(row => state.selected[row.name] === true)
+        const selected = {}
+        if (!all) for (const row of updatable) selected[row.name] = true
+        store.patch({ selected })
+      }
+
+      function selectedRows() {
+        const state = store.get()
+        return state.rows.filter(row => row.phase === 'update' && state.selected[row.name] === true)
+      }
+
+      function openConfirm() {
+        if (store.get().checking || selectedRows().length === 0) return
+        store.patch({ phase: 'confirm' })
+      }
+
+      function cancelConfirm() {
+        if (store.get().phase !== 'confirm') return
+        store.patch({ phase: 'ready' })
+      }
+
+      function failureDetail(result) {
+        const error = result.error
+        if (error !== undefined && typeof error.message === 'string' && error.message.length > 0) return error.message
+        const output = result.packageResult === undefined ? undefined : result.packageResult.output
+        if (typeof output === 'string') {
+          const lines = output.split('\n').map(line => line.trim()).filter(line => line.length > 0)
+          const rejected = lines.filter(line => line.startsWith('dsh: ') && line.includes('rejected'))
+          if (rejected.length > 0) return rejected[rejected.length - 1].slice('dsh: '.length)
+          if (lines.length > 0) return lines[lines.length - 1].slice(0, 200)
+        }
+        return t('rowFailed')
+      }
+
+      async function run() {
+        const queued = selectedRows()
+        if (queued.length === 0) return
+        const rows = store.get().rows
+        store.patch({ phase: 'running', run: { done: 0, total: queued.length, current: undefined }, summary: undefined, cancelRequested: false })
+        let requestId
+        const off = ctx.remote.$on('plugin-manager/update-state', (progress) => {
+          if (requestId === undefined || progress.requestId !== requestId) return
+          const state = store.get()
+          const index = state.rows.findIndex(row => row.name === state.run?.current)
+          if (index < 0) return
+          patchRow(index, { runStep: progress.step })
+        })
+        const outcomes = []
+        try {
+          for (const row of queued) {
+            const index = rows.findIndex(item => item.name === row.name)
+            if (store.get().cancelRequested === true) {
+              outcomes.push({ name: row.name, from: row.version, to: row.target.version, status: 'cancelled' })
+              patchRow(index, { runStatus: 'cancelled', runStep: undefined, runError: undefined })
+              continue
+            }
+            requestId = globalThis.crypto.randomUUID()
+            store.patch({ run: { done: outcomes.length, total: queued.length, current: row.name } })
+            patchRow(index, { runStatus: 'running', runStep: 'checking', runError: undefined })
+            let outcome
+            try {
+              const answer = await ctx.remote.pluginManager.updateBundle(row.name, row.target.version, row.kind === 'git'
+                ? { spec: row.target.spec, requestId }
+                : { registry: row.registry, requestId })
+              if (!answer.ok) {
+                outcome = { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: answer.error.message }
+              } else {
+                const value = answer.value
+                const application = value.result.application
+                if (application === 'applied') outcome = { name: row.name, from: value.from, to: value.to, status: 'updated' }
+                else if (application === 'restart-required') outcome = { name: row.name, from: value.from, to: value.to, status: 'restart' }
+                else if (application === 'cancelled') outcome = { name: row.name, from: value.from, to: value.to, status: 'cancelled' }
+                else outcome = { name: row.name, from: value.from, to: value.to, status: 'failed', error: failureDetail(value.result) }
+              }
+            } catch (error) {
+              outcome = { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: messageOf(error) }
+            }
+            outcomes.push(outcome)
+            patchRow(index, { runStatus: outcome.status, runStep: undefined, runError: outcome.error })
+            store.patch({ run: { done: outcomes.length, total: queued.length, current: undefined } })
+          }
+        } finally {
+          off()
+        }
+        const fail = outcomes.filter(item => item.status === 'failed').length
+        const restart = outcomes.filter(item => item.status === 'restart').length
+        const ok = outcomes.filter(item => item.status === 'updated' || item.status === 'restart').length
+        const cancelled = outcomes.filter(item => item.status === 'cancelled').length
+        store.patch({ phase: 'done', summary: { ok, fail, restart, cancelled, outcomes }, run: undefined, cancelRequested: false })
+        if (fail === 0 && cancelled === 0) {
+          try {
+            sessionStorage.setItem(LAST_RUN_KEY, JSON.stringify({ at: new Date().toISOString(), ok, restart, outcomes }))
+          } catch (error) {
+            // sessionStorage may be unavailable; the reload still happens.
+          }
+          setTimeout(() => { location.reload() }, 2000)
+        }
+      }
+
+      function backToList() {
+        store.patch({ phase: 'ready', summary: undefined })
+        load()
+      }
+
+      function dismissLastRun() {
+        store.patch({ lastRun: undefined })
+      }
+
+      function cancelRun() {
+        store.patch({ cancelRequested: true })
+      }
+
+      return { store, load, toggle, toggleAll, openConfirm, cancelConfirm, run, cancelRun, backToList, dismissLastRun }
+    }
+
+    const css = [
+      '.bulkUpdate-root{display:flex;flex-direction:column;gap:16px;padding:24px 28px;min-height:0;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family);}',
+      '.bulkUpdate-head{display:flex;flex-direction:column;gap:6px;}',
+      '.bulkUpdate-title{font-size:18px;font-weight:600;margin:0;}',
+      '.bulkUpdate-sub{font-size:13px;color:var(--dsw-alias-label-secondary);margin:0;line-height:1.5;}',
+      '.bulkUpdate-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}',
+      '.bulkUpdate-button{align-items:center;background:var(--dsw-alias-button-primary-fill);border:0;border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-on-color);cursor:pointer;display:inline-flex;font-family:inherit;font-size:13px;font-weight:500;height:32px;justify-content:center;padding:0 14px;}',
+      '.bulkUpdate-button:hover{background:var(--dsw-alias-button-primary-hover);}',
+      '.bulkUpdate-button:disabled{background:var(--dsw-alias-button-dimmed);cursor:default;}',
+      '.bulkUpdate-button-quiet{background:transparent;border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);}',
+      '.bulkUpdate-button-quiet:hover{background:var(--dsw-alias-interactive-bg-hover);}',
+      '.bulkUpdate-table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed;}',
+      '.bulkUpdate-table th{text-align:left;font-weight:500;color:var(--dsw-alias-label-secondary);padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-l2);white-space:nowrap;}',
+      '.bulkUpdate-table td{padding:10px;border-bottom:1px solid var(--dsw-alias-border-l1);vertical-align:middle;overflow-wrap:anywhere;}',
+      '.bulkUpdate-table tr:hover td{background:var(--dsw-alias-interactive-bg-hover);}',
+      '.bulkUpdate-check{width:16px;height:16px;accent-color:var(--dsw-alias-brand-primary);cursor:pointer;}',
+      '.bulkUpdate-name{font-weight:500;}',
+      '.bulkUpdate-muted{color:var(--dsw-alias-label-tertiary);}',
+      '.bulkUpdate-ok{color:var(--dsw-alias-state-success-primary);}',
+      '.bulkUpdate-warn{color:var(--dsw-alias-state-warn-primary);}',
+      '.bulkUpdate-error{color:var(--dsw-alias-state-error-primary);}',
+      '.bulkUpdate-empty{color:var(--dsw-alias-label-secondary);font-size:13px;padding:24px 0;}',
+      '.bulkUpdate-footer{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--dsw-alias-label-tertiary);}',
+      '.bulkUpdate-banner{background:color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);border:1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, transparent);border-radius:var(--dsw-radius-sm);padding:12px 14px;font-size:13px;color:var(--dsw-alias-label-primary);display:flex;flex-direction:column;gap:8px;}',
+      '.bulkUpdate-banner-error{background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);border-color:color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);}',
+      '.bulkUpdate-banner-title{font-weight:600;}',
+      '.bulkUpdate-outcomes{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--dsw-alias-label-secondary);}',
+      '.bulkUpdate-modal{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.45);}',
+      '.bulkUpdate-dialog{width:min(560px,calc(100vw - 48px));max-height:calc(100vh - 96px);overflow:auto;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg);padding:20px 22px;display:flex;flex-direction:column;gap:14px;box-shadow:0 12px 32px rgba(0,0,0,0.24);}',
+      '.bulkUpdate-dialog-title{font-size:16px;font-weight:600;margin:0;}',
+      '.bulkUpdate-dialog-body{font-size:13px;color:var(--dsw-alias-label-secondary);line-height:1.6;}',
+      '.bulkUpdate-confirm-list{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--dsw-alias-label-primary);max-height:220px;overflow:auto;}',
+      '.bulkUpdate-dialog-actions{display:flex;justify-content:flex-end;gap:8px;}',
+    ].join('')
+
+    function createPanel(controller, t) {
+      return function BulkUpdatePanel() {
+        const [state, setState] = React.useState(controller.store.get())
+        React.useEffect(() => controller.store.subscribe(() => setState(controller.store.get())), [])
+        React.useEffect(() => { if (controller.store.get().phase === 'idle') controller.load() }, [])
+        React.useEffect(() => {
+          if (state.phase !== 'confirm') return undefined
+          const onKey = (event) => { if (event.key === 'Escape') controller.cancelConfirm() }
+          window.addEventListener('keydown', onKey)
+          return () => window.removeEventListener('keydown', onKey)
+        }, [state.phase])
+
+        const rows = state.rows
+        const updatable = rows.filter(row => row.phase === 'update')
+        const selectedCount = updatable.filter(row => state.selected[row.name] === true).length
+        const allSelected = updatable.length > 0 && selectedCount === updatable.length
+        const busy = state.phase === 'running'
+        const finished = state.phase === 'done'
+
+        function statusOf(row) {
+          if (row.runStatus === 'running') return h('span', { className: 'bulkUpdate-muted' }, t('step' + row.runStep.charAt(0).toUpperCase() + row.runStep.slice(1)))
+          if (row.runStatus === 'updated') return h('span', { className: 'bulkUpdate-ok' }, t('rowUpdated'))
+          if (row.runStatus === 'restart') return h('span', { className: 'bulkUpdate-warn' }, t('rowRestart'))
+          if (row.runStatus === 'cancelled') return h('span', { className: 'bulkUpdate-muted' }, t('rowCancelled'))
+          if (row.runStatus === 'failed') return h('span', { className: 'bulkUpdate-error' }, t('rowFailed'))
+          if (row.phase === 'update') return h('span', { className: 'bulkUpdate-ok' }, t('statusUpdate'))
+          if (row.phase === 'current') return h('span', { className: 'bulkUpdate-muted' }, t('statusCurrent'))
+          if (row.phase === 'refused') return h('span', { className: 'bulkUpdate-muted' }, t('statusRefused'))
+          if (row.phase === 'error') return h('span', { className: 'bulkUpdate-error' }, t('statusError'))
+          if (row.phase === 'checking') return h('span', { className: 'bulkUpdate-muted' }, t('statusChecking'))
+          return h('span', { className: 'bulkUpdate-muted' }, t('statusPending'))
+        }
+
+        const detailOf = (row) => row.runError ?? row.detail
+
+        const progress = state.run === undefined ? undefined : state.run
+        const summary = state.summary
+        const autoReload = finished && summary !== undefined && summary.fail === 0 && summary.cancelled === 0
+
+        return h('div', { className: 'bulkUpdate-root' },
+          h('style', null, css),
+          h('div', { className: 'bulkUpdate-head' },
+            h('h2', { className: 'bulkUpdate-title' }, t('title')),
+            h('p', { className: 'bulkUpdate-sub' }, t('subtitle'))),
+          state.error === undefined ? null : h('div', { className: 'bulkUpdate-banner bulkUpdate-banner-error' }, `${t('errorTitle')}: ${state.error}`),
+          state.lastRun === undefined ? null : h('div', { className: 'bulkUpdate-banner' },
+            h('div', { className: 'bulkUpdate-banner-title' }, t('lastRunTitle')),
+            h('div', { className: 'bulkUpdate-outcomes' }, state.lastRun.outcomes.map(item => h('div', { key: item.name },
+              `${item.name} ${item.from ?? ''} → ${item.to ?? ''}`))),
+            h('div', { className: 'bulkUpdate-dialog-actions' },
+              h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', onClick: () => controller.dismissLastRun() }, t('runAgain')))),
+          summary === undefined ? null : h('div', { className: 'bulkUpdate-banner' + (summary.fail > 0 || summary.cancelled > 0 ? ' bulkUpdate-banner-error' : '') },
+            h('div', { className: 'bulkUpdate-banner-title' }, t('doneTitle')(summary.ok, summary.fail, summary.restart)),
+            summary.cancelled > 0 ? h('div', { className: 'bulkUpdate-outcomes' }, t('cancelledHint')) : null,
+            autoReload ? h('div', { className: 'bulkUpdate-outcomes' }, t('doneAutoReload')) : h('div', { className: 'bulkUpdate-dialog-actions' },
+              h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', onClick: () => controller.backToList() }, t('runAgain')),
+              h('button', { type: 'button', className: 'bulkUpdate-button', onClick: () => { location.reload() } }, t('refreshPage'))),
+            h('div', { className: 'bulkUpdate-outcomes' }, summary.outcomes.map(item => h('div', { key: item.name },
+              `${item.name} ${item.from ?? ''} → ${item.to ?? ''}${item.error === undefined ? '' : ` · ${item.error}`}`)))),
+          h('div', { className: 'bulkUpdate-toolbar' },
+            h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', disabled: state.checking || busy || finished, onClick: () => controller.load() },
+              state.checking ? t('checking') : t('recheck')),
+            rows.length === 0 ? null : h('label', { className: 'bulkUpdate-muted' },
+              h('input', { type: 'checkbox', className: 'bulkUpdate-check', checked: allSelected, disabled: updatable.length === 0 || busy || finished, onChange: () => controller.toggleAll() }),
+              ' ' + t('selectAll')),
+            rows.length === 0 ? null : h('span', { className: 'bulkUpdate-muted' }, t('selected')(selectedCount)),
+            progress === undefined ? null : h('span', { className: 'bulkUpdate-muted' }, t('runningTitle')(progress.done, progress.total) + (progress.current === undefined ? '' : ` · ${progress.current}`)),
+            h('button', { type: 'button', className: 'bulkUpdate-button', disabled: selectedCount === 0 || busy || finished || state.checking, onClick: () => controller.openConfirm() }, t('update')(selectedCount)),
+            busy ? h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', onClick: () => controller.cancelRun() }, t('cancelRun')) : null),
+          rows.length === 0
+            ? h('div', { className: 'bulkUpdate-empty' }, t('empty'), h('div', null, t('emptyHint')))
+            : h('table', { className: 'bulkUpdate-table' },
+              h('thead', null, h('tr', null,
+                h('th', { style: { width: '36px' } }, ''),
+                h('th', null, t('colName')),
+                h('th', { style: { width: '110px' } }, t('colCurrent')),
+                h('th', { style: { width: '150px' } }, t('colTarget')),
+                h('th', { style: { width: '170px' } }, t('colSource')),
+                h('th', { style: { width: '120px' } }, t('colStatus')))),
+              h('tbody', null, rows.map(row => h('tr', { key: row.name },
+                h('td', null, h('input', {
+                  type: 'checkbox',
+                  className: 'bulkUpdate-check',
+                  checked: state.selected[row.name] === true,
+                  disabled: row.phase !== 'update' || busy || finished,
+                  onChange: () => controller.toggle(row.name),
+                })),
+                h('td', null,
+                  h('div', { className: 'bulkUpdate-name' }, row.name),
+                  detailOf(row) === undefined ? null : h('div', { className: 'bulkUpdate-muted' }, detailOf(row))),
+                h('td', { className: 'bulkUpdate-muted' }, row.version ?? '—'),
+                h('td', null, row.target === undefined ? '—' : row.target.version),
+                h('td', { className: 'bulkUpdate-muted' }, row.source ?? (row.kind === 'git' ? t('sourceGitUnknown') : t('sourceRegistry'))),
+                h('td', null, statusOf(row)))))),
+          h('div', { className: 'bulkUpdate-footer' },
+            h('span', null, state.checkedAt === undefined ? t('notChecked') : t('checkedAt')(new Date(state.checkedAt).toLocaleTimeString())),
+            h('span', null, state.checking ? t('checking') : (autoReload ? t('doneAutoReload') : ''))),
+          state.phase === 'confirm' ? h('div', { className: 'bulkUpdate-modal', role: 'dialog', 'aria-modal': 'true' },            h('div', { className: 'bulkUpdate-dialog' },
+              h('h3', { className: 'bulkUpdate-dialog-title' }, t('confirmTitle')(selectedCount)),
+              h('p', { className: 'bulkUpdate-dialog-body' }, t('confirmBody')),
+              h('div', { className: 'bulkUpdate-confirm-list' }, updatable.filter(row => state.selected[row.name] === true).map(row =>
+                h('div', { key: row.name }, `${row.name}  ${row.version ?? ''} → ${row.target === undefined ? '' : row.target.version}`))),
+              h('div', { className: 'bulkUpdate-dialog-actions' },
+                h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', autoFocus: true, onClick: () => controller.cancelConfirm() }, t('confirmCancel')),
+                h('button', { type: 'button', className: 'bulkUpdate-button', onClick: () => { controller.run() } }, t('confirmStart'))))) : null)
+      }
+    }
+
+    return {
+      inject: ['slots', 'locale', 'remote', 'remote.pluginManager', 'remote.pluginMarket'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(NS, dictionaries), 'bulk-update: dictionaries')
+        const t = ctx.locale.bind(NS)
+        const controller = createController(ctx, t)
+        const Panel = createPanel(controller, t)
+        ctx.slots.inject('plugins.tab', () => ctx.slots.register({
+          name: 'plugins.tab',
+          id: 'bulk-update',
+          label: () => t('title'),
+          locale: NS,
+        }, Panel))
+      },
+    }
+  },
+})

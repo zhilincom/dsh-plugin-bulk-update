@@ -1,0 +1,10 @@
+# 隔离测试环境（DSH_HOME，含 profile 与 node_modules）
+.test-home/
+
+# 依赖与本地缓存
+node_modules/
+.plugin-manager/
+.dsh-market/
+
+# 日志
+*.log
