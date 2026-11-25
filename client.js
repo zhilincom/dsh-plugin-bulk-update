@@ -12,6 +12,7 @@ window.__ModuleLoader__.load({
         subtitle: '一次检查并更新所有可从 npm 或插件索引升级的插件。更新逻辑与插件页的单个更新一致。',
         recheck: '重新检查',
         checking: '检查中…',
+        checkingProgress: (done, total) => `检查中 ${done}/${total}`,
         selectAll: '全选',
         selected: (n) => `已选 ${n} 个`,
         update: (n) => `更新 ${n} 个插件`,
@@ -62,6 +63,7 @@ window.__ModuleLoader__.load({
         subtitle: 'Check and update every plugin once, using the same rules as the single update on the Plugins page.',
         recheck: 'Check again',
         checking: 'Checking…',
+        checkingProgress: (done, total) => `Checking ${done}/${total}`,
         selectAll: 'Select all',
         selected: (n) => `${n} selected`,
         update: (n) => `Update ${n} plugin${n === 1 ? '' : 's'}`,
@@ -184,6 +186,8 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const CHECK_CONCURRENCY = 4
+
     function createController(ctx, t) {
       const store = createStore()
       let generation = 0
@@ -206,24 +210,29 @@ window.__ModuleLoader__.load({
         const indexes = answer.value
         const entries = new Map()
         const failures = []
-        for (const index of indexes) {
+        const perIndex = await Promise.all(indexes.map(async (index) => {
+          const pages = []
           let offset = 0
           let fetchedAt
           for (let page = 0; page < 10; page++) {
             const query = { sort: { kind: 'index' }, offset, limit: 100 }
             if (fetchedAt !== undefined) query.fetchedAt = fetchedAt
             const result = await ctx.remote.pluginMarket.search(index.url, query)
-            if (!result.ok) {
-              failures.push(`${index.url}: ${result.error.message}`)
-              break
-            }
+            if (!result.ok) return { index, pages, failure: `${index.url}: ${result.error.message}` }
             const value = result.value
             fetchedAt = value.fetchedAt
+            pages.push(value)
+            if (value.nextOffset === undefined || value.nextOffset >= value.total) break
+            offset = value.nextOffset
+          }
+          return { index, pages, failure: undefined }
+        }))
+        for (const { index, pages, failure } of perIndex) {
+          if (failure !== undefined) failures.push(failure)
+          for (const value of pages) {
             for (const entry of value.entries) {
               if (!entries.has(entry.name)) entries.set(entry.name, { entry, label: labelOf(value.title) ?? labelOf(index.title) ?? index.url })
             }
-            if (value.nextOffset === undefined || value.nextOffset >= value.total) break
-            offset = value.nextOffset
           }
         }
         if (entries.size === 0 && failures.length > 0) throw new Error(failures.join('; '))
@@ -233,7 +242,7 @@ window.__ModuleLoader__.load({
       async function load() {
         if (store.get().checking) return
         const token = ++generation
-        store.patch({ checking: true, phase: 'checking', error: undefined, rows: [], selected: {}, summary: undefined, run: undefined })
+        store.patch({ checking: true, phase: 'checking', error: undefined, rows: [], selected: {}, summary: undefined, run: undefined, checkProgress: undefined })
         try {
           const answer = await ctx.remote.pluginManager.listBundles()
           if (!answer.ok) throw new Error(answer.error.message)
@@ -262,13 +271,13 @@ window.__ModuleLoader__.load({
               gitError = messageOf(error)
             }
           }
-          for (let index = 0; index < rows.length; index++) {
-            if (token !== generation) return
+          async function checkRow(index) {
             const row = rows[index]
             if (row.kind === 'registry') {
               patchRow(index, { phase: 'checking' })
               try {
                 const version = await ctx.remote.pluginManager.listVersions(row.name, {})
+                if (token !== generation) return
                 if (!version.ok) {
                   patchRow(index, { phase: 'error', detail: version.error.message })
                 } else if (version.value.status !== 'listed') {
@@ -280,31 +289,51 @@ window.__ModuleLoader__.load({
                     : { phase: 'update', source: t('sourceRegistry'), registry: version.value.registry, target: { version: target.version } })
                 }
               } catch (error) {
+                if (token !== generation) return
                 patchRow(index, { phase: 'error', detail: messageOf(error) })
               }
-              continue
+              return
             }
             patchRow(index, { phase: 'checking' })
             if (gitError !== undefined) {
               patchRow(index, { phase: 'error', detail: gitError })
-              continue
+              return
             }
             const hit = gitEntries.get(row.name)
             if (hit === undefined) {
               patchRow(index, { phase: 'refused', detail: t('gitPending') })
-              continue
+              return
             }
             const target = gitUpdateTarget(hit.entry)
             patchRow(index, target === undefined
               ? { phase: 'current', source: t('sourceGit')(hit.label) }
               : { phase: 'update', source: t('sourceGit')(hit.label), target: { version: target.version, spec: target.install.spec } })
           }
+
+          const total = rows.length
+          if (total > 0) store.patch({ checkProgress: { done: 0, total } })
+          let next = 0
+          let checked = 0
+          const worker = async () => {
+            while (token === generation) {
+              const index = next
+              next += 1
+              if (index >= total) return
+              await checkRow(index)
+              if (token !== generation) return
+              checked += 1
+              store.patch({ checkProgress: { done: checked, total } })
+            }
+          }
+          const workers = []
+          for (let i = 0; i < Math.min(CHECK_CONCURRENCY, total); i++) workers.push(worker())
+          await Promise.all(workers)
           if (token !== generation) return
           applyDefaultSelection(store.get().rows)
-          store.patch({ checking: false, checkedAt: new Date().toISOString() })
+          store.patch({ checking: false, checkedAt: new Date().toISOString(), checkProgress: undefined })
         } catch (error) {
           if (token !== generation) return
-          store.patch({ checking: false, phase: 'error', error: messageOf(error) })
+          store.patch({ checking: false, phase: 'error', error: messageOf(error), checkProgress: undefined })
         }
       }
 
@@ -487,6 +516,9 @@ window.__ModuleLoader__.load({
         const allSelected = updatable.length > 0 && selectedCount === updatable.length
         const busy = state.phase === 'running'
         const finished = state.phase === 'done'
+        const checkingLabel = () => state.checkProgress === undefined
+          ? t('checking')
+          : t('checkingProgress')(state.checkProgress.done, state.checkProgress.total)
 
         function statusOf(row) {
           if (row.runStatus === 'running') return h('span', { className: 'bulkUpdate-muted' }, t('step' + row.runStep.charAt(0).toUpperCase() + row.runStep.slice(1)))
@@ -530,7 +562,7 @@ window.__ModuleLoader__.load({
               `${item.name} ${item.from ?? ''} → ${item.to ?? ''}${item.error === undefined ? '' : ` · ${item.error}`}`)))),
           h('div', { className: 'bulkUpdate-toolbar' },
             h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', disabled: state.checking || busy || finished, onClick: () => controller.load() },
-              state.checking ? t('checking') : t('recheck')),
+              state.checking ? checkingLabel() : t('recheck')),
             rows.length === 0 ? null : h('label', { className: 'bulkUpdate-muted' },
               h('input', { type: 'checkbox', className: 'bulkUpdate-check', checked: allSelected, disabled: updatable.length === 0 || busy || finished, onChange: () => controller.toggleAll() }),
               ' ' + t('selectAll')),
@@ -565,7 +597,7 @@ window.__ModuleLoader__.load({
                 h('td', null, statusOf(row)))))),
           h('div', { className: 'bulkUpdate-footer' },
             h('span', null, state.checkedAt === undefined ? t('notChecked') : t('checkedAt')(new Date(state.checkedAt).toLocaleTimeString())),
-            h('span', null, state.checking ? t('checking') : (autoReload ? t('doneAutoReload') : ''))),
+            h('span', null, state.checking ? checkingLabel() : (autoReload ? t('doneAutoReload') : ''))),
           state.phase === 'confirm' ? h('div', { className: 'bulkUpdate-modal', role: 'dialog', 'aria-modal': 'true' },            h('div', { className: 'bulkUpdate-dialog' },
               h('h3', { className: 'bulkUpdate-dialog-title' }, t('confirmTitle')(selectedCount)),
               h('p', { className: 'bulkUpdate-dialog-body' }, t('confirmBody')),
