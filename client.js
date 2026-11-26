@@ -50,7 +50,6 @@ window.__ModuleLoader__.load({
         rowFailed: '更新失败',
         rowCancelled: '已取消',
         doneTitle: (ok, fail, restart) => fail === 0 ? (restart === 0 ? `全部 ${ok} 个插件已更新` : `${ok} 个插件已更新，${restart} 个需要重启后生效`) : `${ok} 个成功，${fail} 个失败`,
-        doneAutoReload: '页面将在 2 秒后自动刷新…',
         refreshPage: '刷新页面',
         runAgain: '返回列表',
         cancelRun: '取消',
@@ -101,7 +100,6 @@ window.__ModuleLoader__.load({
         rowFailed: 'Update failed',
         rowCancelled: 'Cancelled',
         doneTitle: (ok, fail, restart) => fail === 0 ? (restart === 0 ? `All ${ok} plugins updated` : `${ok} plugins updated, ${restart} need a restart`) : `${ok} succeeded, ${fail} failed`,
-        doneAutoReload: 'The page will reload in 2 seconds…',
         refreshPage: 'Reload page',
         runAgain: 'Back to list',
         cancelRun: 'Cancel',
@@ -437,13 +435,10 @@ window.__ModuleLoader__.load({
         const ok = outcomes.filter(item => item.status === 'updated' || item.status === 'restart').length
         const cancelled = outcomes.filter(item => item.status === 'cancelled').length
         store.patch({ phase: 'done', summary: { ok, fail, restart, cancelled, outcomes }, run: undefined, cancelRequested: false })
-        if (fail === 0 && cancelled === 0) {
-          try {
-            sessionStorage.setItem(LAST_RUN_KEY, JSON.stringify({ at: new Date().toISOString(), ok, restart, outcomes }))
-          } catch (error) {
-            // sessionStorage may be unavailable; the reload still happens.
-          }
-          setTimeout(() => { location.reload() }, 2000)
+        try {
+          sessionStorage.setItem(LAST_RUN_KEY, JSON.stringify({ at: new Date().toISOString(), ok, restart, outcomes }))
+        } catch (error) {
+          // sessionStorage may be unavailable; the summary stays on screen.
         }
       }
 
@@ -538,7 +533,6 @@ window.__ModuleLoader__.load({
 
         const progress = state.run === undefined ? undefined : state.run
         const summary = state.summary
-        const autoReload = finished && summary !== undefined && summary.fail === 0 && summary.cancelled === 0
 
         return h('div', { className: 'bulkUpdate-root' },
           h('style', null, css),
@@ -555,7 +549,7 @@ window.__ModuleLoader__.load({
           summary === undefined ? null : h('div', { className: 'bulkUpdate-banner' + (summary.fail > 0 || summary.cancelled > 0 ? ' bulkUpdate-banner-error' : '') },
             h('div', { className: 'bulkUpdate-banner-title' }, t('doneTitle')(summary.ok, summary.fail, summary.restart)),
             summary.cancelled > 0 ? h('div', { className: 'bulkUpdate-outcomes' }, t('cancelledHint')) : null,
-            autoReload ? h('div', { className: 'bulkUpdate-outcomes' }, t('doneAutoReload')) : h('div', { className: 'bulkUpdate-dialog-actions' },
+            h('div', { className: 'bulkUpdate-dialog-actions' },
               h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', onClick: () => controller.backToList() }, t('runAgain')),
               h('button', { type: 'button', className: 'bulkUpdate-button', onClick: () => { location.reload() } }, t('refreshPage'))),
             h('div', { className: 'bulkUpdate-outcomes' }, summary.outcomes.map(item => h('div', { key: item.name },
@@ -597,7 +591,7 @@ window.__ModuleLoader__.load({
                 h('td', null, statusOf(row)))))),
           h('div', { className: 'bulkUpdate-footer' },
             h('span', null, state.checkedAt === undefined ? t('notChecked') : t('checkedAt')(new Date(state.checkedAt).toLocaleTimeString())),
-            h('span', null, state.checking ? checkingLabel() : (autoReload ? t('doneAutoReload') : ''))),
+            h('span', null, state.checking ? checkingLabel() : '')),
           state.phase === 'confirm' ? h('div', { className: 'bulkUpdate-modal', role: 'dialog', 'aria-modal': 'true' },            h('div', { className: 'bulkUpdate-dialog' },
               h('h3', { className: 'bulkUpdate-dialog-title' }, t('confirmTitle')(selectedCount)),
               h('p', { className: 'bulkUpdate-dialog-body' }, t('confirmBody')),

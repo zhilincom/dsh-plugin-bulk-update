@@ -19,7 +19,7 @@ DSH 的插件更新目前只能在 Plugins 页进入每个插件的详情，点�
 3. 勾选后串行更新；单个失败不影响后续；结束后刷新数据。
 4. 展示每个插件来源（registry / git）、当前版本 → 目标版本、更新步骤、成功/失败原因。
 5. 失败时如实说明官方已做的恢复动作（重装旧版本 / 旧 git spec）。
-6. 全部成功时自动刷新页面，并把汇总带到刷新后展示。
+6. 更新结束停留在汇总页，由用户点「刷新页面」；汇总同时写入 `sessionStorage`，手动刷新后仍可看到「上次批量更新」。
 
 ### 1.2 非目标
 
@@ -272,12 +272,12 @@ interface BulkState {
 - 弹窗打开期间列表锁定；Escape 与「取消」等价；焦点默认落在「取消」上，避免误触。
 - 确认后弹窗关闭，进入串行执行；执行中不再弹窗。
 
-### 5.4 结束后的自动刷新
+### 5.4 结束后的停留与刷新
 
-- **全部成功**（所有选中项都是 `updated`）：展示「N 个插件已更新，页面即将刷新」约 2 秒，然后 `location.reload()`。
-- 刷新前把本次汇总写入 `sessionStorage`（键 `bulkUpdate:lastRun`），刷新后 tab 首次挂载时读取并展示一次性的结果条（可关闭），避免刷新把结果吞掉。
-- **存在失败 / 取消 / skipped**：不自动刷新，停留在结果页展示失败原因与恢复状态，并提供「刷新页面」按钮由用户决定。
-- 存在 `application === 'restart-required'` 时，汇总里额外提示「部分更改需要重启 DSH 生效」，自动刷新与否不变。
+- **全部成功**（所有选中项都是 `updated` 或 `restart`）：停留在汇总页展示「N 个插件已更新」，提供「刷新页面」按钮，由用户手动刷新；不再自动 `location.reload()`。
+- 本次汇总写入 `sessionStorage`（键 `bulkUpdate:lastRun`），手动刷新后 tab 首次挂载时读取并展示一次性的结果条（可关闭），避免刷新把结果吞掉。
+- **存在失败 / 取消 / skipped**：同样停留，展示失败原因与恢复状态，并提供「刷新页面」按钮。
+- 存在 `application === 'restart-required'` 时，汇总里额外提示「部分更改需要重启 DSH 生效」。
 
 ---
 
@@ -347,7 +347,7 @@ active = undefined
 1. 重新 `listBundles` 刷新列表（目标版本可能已变）。
 2. 对本次更新过的包重新检查：registry 走 `listVersions`，git 重新拉索引 `search`（这两步与官方 `load()` + 检查的组合对应）。
 3. 生成汇总，状态回到 `ready`；保留本次步骤与错误供查看，直到下次运行或手动刷新。
-4. 全部成功 → 按 §5.4 自动刷新；否则停留在结果页，等用户处理。
+4. 无论成功与否都停留在结果页（§5.4），由用户点「刷新页面」。
 5. 出现 `restart-required` 时在汇总条提示重启 DSH。
 
 ### 6.4 页面生命周期
@@ -457,7 +457,7 @@ active = undefined
 | M1 | 骨架 + 只读列表 | tab 出现，列出 registry/git 候选与检查结果（含来源徽标），勾选可用 |
 | M2 | registry 单包更新 | 一次更新成功且与官方一致；失败时展示恢复 |
 | M3 | git 单包更新 | 目标版本与官方 Discover 一致；成功/`spec-host`/origin 失败三种情况展示正确 |
-| M4 | 批量 + 取消 + 汇总 | 混合多包串行、失败继续、取消、切 tab 恢复、自动刷新 |
+| M4 | 批量 + 取消 + 汇总 | 混合多包串行、失败继续、取消、切 tab 恢复、结束后停留（不自动刷新） |
 | M5 | UI/locale 打磨 | 与宿主视觉一致；文案完整（zh-CN/en）；无 primitives 依赖 |
 | M6 | 安装、验证、文档 | 通过 §10 全部检查；README 记录用法与限制 |
 
@@ -475,7 +475,7 @@ active = undefined
 | git 条目获取 | 只用 `search` 分页拉全量建 `name → entry` 表（`entry` 不是 Remote，客户端不可调用）；翻页带 `fetchedAt`，文档变化则重拉 |
 | 多索引命中 | 按 `listIndexes()` 配置顺序取第一个能给出可更新版本的索引；UI 显示来源索引 |
 | 混合批次顺序 | 按包名排序后的列表顺序执行（registry 与 git 混排） |
-| 结束后自动刷新 | 全部成功时自动刷新，汇总经 `sessionStorage` 带到刷新后；有失败/取消则停留（§5.4） |
+| 结束后停留 | 更新完成后不自动刷新，停留在汇总页并提供「刷新页面」；汇总经 `sessionStorage` 带到手动刷新后（§5.4，按 m01503 调整） |
 
 ---
 
@@ -485,7 +485,7 @@ active = undefined
 | --- | --- | --- |
 | M0 | 完成 | 隔离实例 `bulktest` 中验证 `listBundles` / `listVersions` / `listIndexes` / `search` / `updateBundle` 与 `plugin-manager/update-state` 订阅；确认 `updateBundle` 必须传 3 个实参 |
 | M1 | 完成 | 列表过滤与 registry/git 候选检查（`updateTarget` 与 `gitUpdateTarget` 逐字复制官方规则）；置灰状态与「需要插件索引」「Git · 索引名」来源标签 |
-| M2 | 完成 | 隔离实例把 `@linxin666/dsh-pet` 从 0.4.20 更新到 0.4.22：确认弹窗 → `update-state` 进度 → 全部成功 2 秒后自动刷新 → 重查「已是最新」 |
+| M2 | 完成 | 隔离实例把 `@linxin666/dsh-pet` 从 0.4.20 更新到 0.4.22：确认弹窗 → `update-state` 进度 → 全部成功后停留在汇总页 → 手动刷新后重查「已是最新」 |
 | M3 | 完成 | Git 包 `dsh-plugin-opencode-connect` 走通 Host：pnpm 拉取 pinned spec → 版本校验失败 → Host 自动恢复旧版本；UI 显示失败原因（从 `packageResult.output` 提取 `dsh: installation rejected: …`） |
 | M4 | 完成 | 串行批量、失败继续、运行中「取消」按钮（跳过尚未开始的包）、汇总与「返回列表」/「刷新页面」 |
 | M5 | 完成 | 只依赖 `react`；使用 `--dsw-alias-*` 主题 token 与 `--dsw-radius-*`；中英文案；无 Harness Client 包依赖 |
