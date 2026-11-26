@@ -287,7 +287,7 @@ interface BulkState {
 
 1. `ctx.remote.pluginManager.listBundles()`；失败 → 顶部错误条 + 重试。
 2. 过滤 `installed && update !== undefined`，按名称排序；本插件置末位并标记自更新。
-3. **registry 路**：对每个 `update === 'registry'` 的包调用 `listVersions(name, {})`，最多 **4 路并发**（常量 `CHECK_CONCURRENCY`；既提速又避免一次打满 registry）。UI 工具条显示「检查中 done/total」。`listed` → 用官方 `updateTarget` 规则选目标；`refused` → `check-failed` 并记录 `problem`。
+3. **registry 路**：对每个 `update === 'registry'` 的包调用 `listVersions(name, {})`，最多 **10 路并发**（常量 `CHECK_CONCURRENCY`；既提速又避免一次打满 registry）。UI 工具条显示「检查中 done/total」。`listed` → 用官方 `updateTarget` 规则选目标；`refused` → `check-failed` 并记录 `problem`。
 4. **git 路**：先 `pluginMarket.listIndexes()`（一次调用，结果复用，`MarketIndexSummary[]` 含 `url / title / error`）。各索引**并发**拉取（单索引内分页仍串行），建 `name → entry` 表（每索引每轮检查只拉一次）：
    - `search(url, { sort: { kind: 'index' }, offset: 0, limit: 100 })`（`sort` / `offset` / `limit` 都是必填，`limit` 上限 100）；后续页把上一页返回的 `fetchedAt` 一并传回（与官方 `market-store.ts:378` 的 `loadMore` 相同）；响应里的 `fetchedAt` 与上一页不同表示索引文档已被替换，丢弃已拉页面并从第 0 页重来；直到 `nextOffset === null`。
    - 翻页上限 10 页（1000 条）。超过上限的索引退化为逐包 `search(url, { text: name, sort: { kind: 'relevance' }, offset: 0, limit: 50 })` + 精确 `name` 过滤，并在该索引上标「结果可能不完整」。
@@ -494,7 +494,7 @@ active = undefined
 ### 实现与设计的差异
 
 - **取消**：实现为「设置标记，当前包继续、后续包跳过」，与官方「一次更新 = 移除 + 安装」不可中途打断一致；设计原稿未明确这一点。
-- **检查并发**：设计 §6.1 原写 2 路并发，实际实现为 4 路（`CHECK_CONCURRENCY`）并让各插件索引并发拉取；只在检查阶段并发，**更新执行仍严格串行**（profile 文件锁要求）。
+- **检查并发**：设计 §6.1 原写 2 路并发，实际实现为 10 路（`CHECK_CONCURRENCY`）并让各插件索引并发拉取；只在检查阶段并发，**更新执行仍严格串行**（profile 文件锁要求）。
 - **失败原因**：Host 的 `ChangeResult.error` 可能为空（例如 pnpm 装出的版本与期望版本不符），因此失败详情优先取 `error.message`，否则从 `packageResult.output` 中提取 `dsh: … rejected …` 行，再兜底取输出最后一行。
 - **来源标签**：索引 `title` 是 `{ zh, en }` 对象，按当前语言取值后再显示，避免 `[object Object]`。
 - **调试残留**：开发期用于定位语法错误的临时脚本与本地索引服务均已删除；隔离实例与 `.test-home` 仅用于验证，不影响 desktop profile。

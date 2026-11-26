@@ -36,7 +36,7 @@
 
 - **Git 包**：只会出现在列表中，若已装版本是 pinned commit（40 位 hex）且某个已配置插件索引提供同名条目；未 pin 的 `github:owner/repo` 不会出现（官方 UI 也只对这类包开放更新）。批量更新不 clone、不推断 commit，只使用索引中的 `install.spec`。
 - **多个索引**：同一个包出现在多个索引时，按插件设置中的索引顺序取**首个命中**，并在来源列显示该索引标题。
-- **检查阶段**：registry 包以 4 路并发调用 `listVersions`（官方 `checkAllVersions` 是串行，这里只为提速改成并发，单包判定规则不变），Git 包的各索引并发拉取条目；工具条显示「检查中 done/total」。索引条目过多时会退化为逐个包文本搜索，此时列表可能不完整。
+- **检查阶段**：registry 包以 10 路并发调用 `listVersions`（官方 `checkAllVersions` 是串行，这里只为提速改成并发，单包判定规则不变），Git 包的各索引并发拉取条目；工具条显示「检查中 done/total」。索引条目过多时会退化为逐个包文本搜索，此时列表可能不完整。
 - **失败原因**：Host 的 `ChangeResult.error` 可能为空（例如 pnpm 已装版本与期望版本不符），插件会从 `packageResult.output` 中提取 `dsh: ... rejected ...` 行作为失败原因。
 - **取消**：只跳过尚未开始的包；正在执行的包由 Host 完成（成功或失败后自动恢复旧版本）。
 - 更新完成后是否需要**重启 Harness** 取决于包本身（`application: 'restart-required'` 时汇总会提示）。

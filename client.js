@@ -186,7 +186,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    const CHECK_CONCURRENCY = 4
+    const CHECK_CONCURRENCY = 10
 
     function createController(ctx, t) {
       const store = createStore()
