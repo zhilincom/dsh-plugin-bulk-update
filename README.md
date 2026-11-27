@@ -37,7 +37,7 @@
 
 - **Git 包**：只会出现在列表中，若已装版本是 pinned commit（40 位 hex）且某个已配置插件索引提供同名条目；未 pin 的 `github:owner/repo` 不会出现（官方 UI 也只对这类包开放更新）。批量更新不 clone、不推断 commit，只使用索引中的 `install.spec`。
 - **多个索引**：同一个包出现在多个索引时，按插件设置中的索引顺序取**首个命中**，并在来源列显示该索引标题。
-- **检查阶段**：registry 包以 10 路并发调用 `listVersions`（官方 `checkAllVersions` 是串行，这里只为提速改成并发，单包判定规则不变），Git 包的各索引并发拉取条目；工具条显示「检查中 done/total」。索引条目过多时会退化为逐个包文本搜索，此时列表可能不完整。
+- **检查阶段**：registry 包以 10 路并发调用 `listVersions`（官方 `checkAllVersions` 是串行，这里只为提速改成并发，单包判定规则不变），Git 包的各索引并发拉取条目；工具条显示「检查中 done/total」。每个索引最多翻 10 页（每页 100 条），超过上限的部分不会继续拉取。
 - **最后更新时间**：显示**当前已安装版本**在 registry 的发布时间（本地时区 `YYYY-MM-DD`）。官方 Host 的 `listVersions` 只返回比已装版本新的版本，拿不到当前版本时间，因此检查阶段额外直连 registry 读取 packument 的 `time` 字段；网络不可用或包从未发布过该版本时显示 `—`。该请求只用于展示，不参与更新判定，也不会向上游暴露除包名外的任何信息。Git 包取市场索引中同名条目当前版本的 `publishTimestamp`。
 - **失败原因**：Host 的 `ChangeResult.error` 可能为空（例如 pnpm 已装版本与期望版本不符），插件会从 `packageResult.output` 中提取 `dsh: ... rejected ...` 行作为失败原因。
 - **取消**：只跳过尚未开始的包；正在执行的包由 Host 完成（成功或失败后自动恢复旧版本）。
@@ -63,7 +63,8 @@ client.js            # 浏览器端 bundle：注册 plugins.tab 标签页与全�
 
 ```powershell
 $env:DSH_HOME='<workspace>\.test-home'
-dsh bulktest --from-default-profile web --no-open --port 0
+dsh bulktest --from-default-profile web --no-open --port 0   # 首次：创建 profile
+dsh bulktest --no-open --port 0                              # 之后：直接启动（避免 profile 被替换）
 ```
 
-打开打印出的 URL（首次进入若显示 `forbidden`，在页面上下文执行 `location.reload()` 即可）。
+首次命令会用默认 profile 生成 `bulktest`，之后不要再带 `--from-default-profile`（每次都会替换该 profile，已装插件会被重置）。打开打印出的 URL（首次进入若显示 `forbidden`，在页面上下文执行 `location.reload()` 即可）。
