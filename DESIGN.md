@@ -493,7 +493,7 @@ run.current = undefined
 - **失败原因**：Host 的 `ChangeResult.error` 可能为空（例如 pnpm 装出的版本与期望版本不符），因此失败详情优先取 `error.message`，否则从 `packageResult.output` 中提取 `dsh: … rejected …` 行，再兜底取输出最后一行。
 - **来源标签**：索引 `title` 是 `{ zh, en }` 对象，按当前语言取值后再显示，避免 `[object Object]`。
 - **最后更新时间**：官方 Host 不提供「当前已装版本发布时间」，按确认需求实现为检查阶段直连 registry 读取 `time[version]`（仅展示，不参与更新判定，失败显示 `—`）；git 包取索引条目的 `publishTimestamp`。
-- **调试残留**：开发期用于定位语法错误的临时脚本与本地索引服务均已删除；隔离实例与本地测试 profile 仅用于验证，不影响 desktop profile。
+- **调试残留**：开发期用于定位语法错误的临时脚本与本地索引服务均已删除；隔离实例与本地测试 profile 仅用于验证，不影响日常使用的 profile。
 
 ---
 
