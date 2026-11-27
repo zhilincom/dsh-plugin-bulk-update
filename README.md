@@ -14,7 +14,7 @@
 ## 使用
 
 1. 打开「Plugins批量更新」。标签页会自动检查一遍所有可更新插件；也可随时点「重新检查」。
-2. 列表显示每个插件的当前版本、目标版本、来源（`npm` / `Git · 索引名`）与状态。可更新的插件默认全部勾选，可手动取消。
+2. 列表显示每个插件的当前版本、目标版本、最后更新、来源（`npm` / `Git · 索引名`）与状态。可更新的插件默认全部勾选，可手动取消。
 3. 点「更新 N 个插件」→ 确认弹窗（列出每个包的 `名称 当前 → 目标`）→「开始更新」。
 4. 执行期间按钮变为「取消」：点击后**当前包继续完成**，尚未开始的包被跳过并标记「已取消」（与官方「更新 = 移除 + 安装」不可中途打断一致）。
 5. 更新结束后停留在汇总页，显示每个包的结果与失败原因；点「刷新页面」手动刷新（刷新后回到会话首页，打开插件页可看到「上次批量更新」横幅）。更新完成后不会自动刷新页面。
@@ -29,6 +29,7 @@
 | 调用 | `updateBundle(name, version, { registry, requestId })` | `updateBundle(name, version, { spec, requestId })`，`spec` 必须是索引里 pinned 完整 commit |
 | 进度 | 订阅 `plugin-manager/update-state`，按 `requestId` 显示 checking / removing / installing / restoring | 同左 |
 | 失败恢复 | Host 在安装失败或取消后自动重装旧版本（npm 用 `name@旧版本`，git 用旧 spec） | 同左 |
+| 最后更新 | 展示用：检查阶段从 `pluginManager.registries()` 取 registry，直接请求 packument 的 `time[当前版本]`（8 秒超时，失败显示 `—`，不影响更新判定） | 展示用：取市场索引条目中当前版本条目的 `publishTimestamp` |
 
 批量执行是**串行**的：Host 对 profile 的 `package.json` 有跨进程文件锁（`lockWaitMs` 默认 120 秒），并发更新会互相等待并可能交错「移除 + 安装」两个操作。串行也保证一次只破坏一个包的运行环境。
 
@@ -37,6 +38,7 @@
 - **Git 包**：只会出现在列表中，若已装版本是 pinned commit（40 位 hex）且某个已配置插件索引提供同名条目；未 pin 的 `github:owner/repo` 不会出现（官方 UI 也只对这类包开放更新）。批量更新不 clone、不推断 commit，只使用索引中的 `install.spec`。
 - **多个索引**：同一个包出现在多个索引时，按插件设置中的索引顺序取**首个命中**，并在来源列显示该索引标题。
 - **检查阶段**：registry 包以 10 路并发调用 `listVersions`（官方 `checkAllVersions` 是串行，这里只为提速改成并发，单包判定规则不变），Git 包的各索引并发拉取条目；工具条显示「检查中 done/total」。索引条目过多时会退化为逐个包文本搜索，此时列表可能不完整。
+- **最后更新时间**：显示**当前已安装版本**在 registry 的发布时间（本地时区 `YYYY-MM-DD`）。官方 Host 的 `listVersions` 只返回比已装版本新的版本，拿不到当前版本时间，因此检查阶段额外直连 registry 读取 packument 的 `time` 字段；网络不可用或包从未发布过该版本时显示 `—`。该请求只用于展示，不参与更新判定，也不会向上游暴露除包名外的任何信息。Git 包取市场索引中同名条目当前版本的 `publishTimestamp`。
 - **失败原因**：Host 的 `ChangeResult.error` 可能为空（例如 pnpm 已装版本与期望版本不符），插件会从 `packageResult.output` 中提取 `dsh: ... rejected ...` 行作为失败原因。
 - **取消**：只跳过尚未开始的包；正在执行的包由 Host 完成（成功或失败后自动恢复旧版本）。
 - 更新完成后是否需要**重启 Harness** 取决于包本身（`application: 'restart-required'` 时汇总会提示）。

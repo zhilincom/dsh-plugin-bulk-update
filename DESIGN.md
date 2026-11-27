@@ -195,6 +195,7 @@ interface Row {
   origin: Origin
   current: string | undefined       // BundleInfo.version
   target: string | undefined        // 选中的目标版本
+  updated: string | undefined       // 当前已装版本的发布时间（ISO；展示用，可能缺失）
   registry: Registry | undefined    // registry 行：传给 updateBundle
   spec: string | undefined          // git 行：version.install.spec
   indexLabel: string | undefined    // git 行：命中的市场索引标题（或 url）
@@ -243,7 +244,7 @@ interface BulkState {
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-- 行内容：勾选框、来源徽标（registry / git）、包名、当前版本、箭头与目标版本、状态徽标、失败原因/重试、更新步骤（展开区域）；git 行额外显示命中的索引标题（纯文本展示，不可点击——`plugins.tab` 的 owner props 只提供 `install` / `update` / `openPackage`，没有切换 tab 的能力）。
+- 行内容：勾选框、来源徽标（registry / git）、包名、当前版本、箭头与目标版本、最后更新（当前已装版本的发布时间，本地时区 `YYYY-MM-DD`，取不到显示 `—`）、状态徽标、失败原因/重试、更新步骤（展开区域）；git 行额外显示命中的索引标题（纯文本展示，不可点击——`plugins.tab` 的 owner props 只提供 `install` / `update` / `openPackage`，没有切换 tab 的能力）。
 - 顶部统计：可更新数量（按来源分列）、已选数量；运行中显示「正在更新 3/5」。
 - 运行中禁用检查/再更新/取消以外的一切操作。
 - 结束时出现汇总条：成功 N、失败 M、跳过 K，失败项可展开看错误与恢复结果。
@@ -254,7 +255,7 @@ interface BulkState {
 | --- | --- |
 | 进入 tab | `status === 'idle'` 时自动加载 `listBundles` 并检查全部候选；已有状态直接展示 |
 | 全选 | 只选中 `phase === 'updatable'` 的行；运行中禁用 |
-| 检查全部 | 重新检查所有候选（registry 限并发 2；git 遍历索引可并发 2），保留已有勾选；目标版本变化的行重新判断是否仍勾选 |
+| 检查全部 | 重新检查所有候选（registry 与 git 索引均 10 路并发），保留已有勾选；目标版本变化的行重新判断是否仍勾选 |
 | 更新选中 | 校验至少一个 `updatable`，先弹出确认弹窗（见 §5.3），确认后进入串行执行 |
 | 取消 | 置 `cancelRequested`；当前包不受影响，执行完停下，剩余行标 `skipped` |
 | 刷新 | 重新 `listBundles` 并清空检查结果（不改变正在运行的批次） |
@@ -287,7 +288,7 @@ interface BulkState {
 
 1. `ctx.remote.pluginManager.listBundles()`；失败 → 顶部错误条 + 重试。
 2. 过滤 `installed && update !== undefined`，按名称排序；本插件置末位并标记自更新。
-3. **registry 路**：对每个 `update === 'registry'` 的包调用 `listVersions(name, {})`，最多 **10 路并发**（常量 `CHECK_CONCURRENCY`；既提速又避免一次打满 registry）。UI 工具条显示「检查中 done/total」。`listed` → 用官方 `updateTarget` 规则选目标；`refused` → `check-failed` 并记录 `problem`。
+3. **registry 路**：对每个 `update === 'registry'` 的包调用 `listVersions(name, {})`，最多 **10 路并发**（常量 `CHECK_CONCURRENCY`；既提速又避免一次打满 registry）。UI 工具条显示「检查中 done/total」。`listed` → 用官方 `updateTarget` 规则选目标；`refused` → `check-failed` 并记录 `problem`。同一并发槽内再请求一次 registry packument 取「最后更新时间」：`registries()` 的 `registry`（为空时用 `https://registry.npmjs.org/`）+ `/` + `encodeURIComponent(name)`，读 `time[当前版本]`，8 秒超时；失败只让该行显示 `—`，不影响检查与更新判定。
 4. **git 路**：先 `pluginMarket.listIndexes()`（一次调用，结果复用，`MarketIndexSummary[]` 含 `url / title / error`）。各索引**并发**拉取（单索引内分页仍串行），建 `name → entry` 表（每索引每轮检查只拉一次）：
    - `search(url, { sort: { kind: 'index' }, offset: 0, limit: 100 })`（`sort` / `offset` / `limit` 都是必填，`limit` 上限 100）；后续页把上一页返回的 `fetchedAt` 一并传回（与官方 `market-store.ts:378` 的 `loadMore` 相同）；响应里的 `fetchedAt` 与上一页不同表示索引文档已被替换，丢弃已拉页面并从第 0 页重来；直到 `nextOffset === null`。
    - 翻页上限 10 页（1000 条）。超过上限的索引退化为逐包 `search(url, { text: name, sort: { kind: 'relevance' }, offset: 0, limit: 50 })` + 精确 `name` 过滤，并在该索引上标「结果可能不完整」。
@@ -298,6 +299,7 @@ interface BulkState {
        - 有目标 → `updatable`，记录 `target.version`、`target.install.spec`、索引标题/URL；
        - 无目标 → `current`（或 `unstable-only`，若存在更新版本但全被规则排除）；
      - 所有索引都未命中 → `no-source`（区分「未配置索引」与「索引里没有此包」）。
+     - 「最后更新时间」取命中条目中 `versions[].version === 当前已装版本` 的 `publishTimestamp`（市场索引里是 Unix 秒，转本地日期）；索引没列出当前版本时显示 `—`。
 5. `deprecated`/`prerelease`/`incompatible` 的版本不作为目标；`installable` 接受 `exempted`（与官方一致）。
 6. 勾选策略：所有 `updatable` 行默认选中。
 
@@ -497,5 +499,6 @@ active = undefined
 - **检查并发**：设计 §6.1 原写 2 路并发，实际实现为 10 路（`CHECK_CONCURRENCY`）并让各插件索引并发拉取；只在检查阶段并发，**更新执行仍严格串行**（profile 文件锁要求）。
 - **失败原因**：Host 的 `ChangeResult.error` 可能为空（例如 pnpm 装出的版本与期望版本不符），因此失败详情优先取 `error.message`，否则从 `packageResult.output` 中提取 `dsh: … rejected …` 行，再兜底取输出最后一行。
 - **来源标签**：索引 `title` 是 `{ zh, en }` 对象，按当前语言取值后再显示，避免 `[object Object]`。
+- **最后更新时间**：官方 Host 不提供「当前已装版本发布时间」，按确认需求实现为检查阶段直连 registry 读取 `time[version]`（仅展示，不参与更新判定，失败显示 `—`）；git 包取索引条目的 `publishTimestamp`。这条比官方详情页多一列展示信息。
 - **调试残留**：开发期用于定位语法错误的临时脚本与本地索引服务均已删除；隔离实例与 `.test-home` 仅用于验证，不影响 desktop profile。
 

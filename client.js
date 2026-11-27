@@ -19,6 +19,7 @@ window.__ModuleLoader__.load({
         colName: '插件',
         colCurrent: '当前版本',
         colTarget: '目标版本',
+        colUpdated: '最后更新',
         colSource: '来源',
         colStatus: '状态',
         sourceRegistry: 'npm',
@@ -69,6 +70,7 @@ window.__ModuleLoader__.load({
         colName: 'Plugin',
         colCurrent: 'Installed',
         colTarget: 'Target',
+        colUpdated: 'Last updated',
         colSource: 'Source',
         colStatus: 'Status',
         sourceRegistry: 'npm',
@@ -147,6 +149,27 @@ window.__ModuleLoader__.load({
       return title === undefined || title === null ? undefined : title.zh ?? title.en
     }
 
+    function publishedDateText(stamp) {
+      let date
+      if (typeof stamp === 'number') {
+        if (!Number.isFinite(stamp) || stamp <= 0) return undefined
+        date = new Date(stamp * 1000)
+      } else if (typeof stamp === 'string' && stamp !== '') {
+        date = new Date(stamp)
+      } else {
+        return undefined
+      }
+      if (Number.isNaN(date.getTime())) return undefined
+      const pad = value => String(value).padStart(2, '0')
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+    }
+
+    function gitUpdatedAt(entry, version) {
+      if (entry === undefined || version === undefined) return undefined
+      const found = entry.versions.find(item => item.version === version)
+      return found === undefined ? undefined : found.publishTimestamp
+    }
+
     function readLastRun() {
       try {
         const raw = sessionStorage.getItem(LAST_RUN_KEY)
@@ -189,6 +212,7 @@ window.__ModuleLoader__.load({
     function createController(ctx, t) {
       const store = createStore()
       let generation = 0
+      let registryUrl
 
       function patchRow(index, patch) {
         const rows = store.get().rows.slice()
@@ -200,6 +224,25 @@ window.__ModuleLoader__.load({
         const selected = {}
         for (const row of rows) if (row.phase === 'update') selected[row.name] = true
         store.patch({ selected })
+      }
+
+      async function publishedAtOf(name, version) {
+        if (version === undefined) return undefined
+        const base = typeof registryUrl === 'string' && registryUrl !== '' ? registryUrl : 'https://registry.npmjs.org/'
+        const url = base.replace(/\/+$/, '') + '/' + encodeURIComponent(name)
+        const controller = new AbortController()
+        const timer = setTimeout(() => { controller.abort() }, 8000)
+        try {
+          const response = await fetch(url, { signal: controller.signal, headers: { accept: 'application/json' } })
+          if (!response.ok) return undefined
+          const document = await response.json()
+          const stamp = document === null || document.time === undefined ? undefined : document.time[version]
+          return typeof stamp === 'string' ? stamp : undefined
+        } catch (error) {
+          return undefined
+        } finally {
+          clearTimeout(timer)
+        }
       }
 
       async function loadGitEntries() {
@@ -242,6 +285,12 @@ window.__ModuleLoader__.load({
         const token = ++generation
         store.patch({ checking: true, phase: 'checking', error: undefined, rows: [], selected: {}, summary: undefined, run: undefined, checkProgress: undefined })
         try {
+          try {
+            const answer = await ctx.remote.pluginManager.registries()
+            registryUrl = answer.ok ? answer.value.registry : undefined
+          } catch (error) {
+            registryUrl = undefined
+          }
           const answer = await ctx.remote.pluginManager.listBundles()
           if (!answer.ok) throw new Error(answer.error.message)
           const bundles = answer.value.filter(bundle => bundle.installed && bundle.availability === 'profile' && bundle.update !== undefined)
@@ -255,6 +304,7 @@ window.__ModuleLoader__.load({
             registry: undefined,
             source: undefined,
             detail: undefined,
+            updated: undefined,
             runStatus: undefined,
             runStep: undefined,
             runError: undefined,
@@ -274,17 +324,20 @@ window.__ModuleLoader__.load({
             if (row.kind === 'registry') {
               patchRow(index, { phase: 'checking' })
               try {
-                const version = await ctx.remote.pluginManager.listVersions(row.name, {})
+                const [version, updated] = await Promise.all([
+                  ctx.remote.pluginManager.listVersions(row.name, {}),
+                  publishedAtOf(row.name, row.version),
+                ])
                 if (token !== generation) return
                 if (!version.ok) {
-                  patchRow(index, { phase: 'error', detail: version.error.message })
+                  patchRow(index, { phase: 'error', detail: version.error.message, updated })
                 } else if (version.value.status !== 'listed') {
-                  patchRow(index, { phase: 'refused', detail: version.value.reason })
+                  patchRow(index, { phase: 'refused', detail: version.value.reason, updated })
                 } else {
                   const target = updateTarget(version.value)
                   patchRow(index, target === undefined
-                    ? { phase: 'current', source: t('sourceRegistry') }
-                    : { phase: 'update', source: t('sourceRegistry'), registry: version.value.registry, target: { version: target.version } })
+                    ? { phase: 'current', source: t('sourceRegistry'), updated }
+                    : { phase: 'update', source: t('sourceRegistry'), registry: version.value.registry, target: { version: target.version }, updated })
                 }
               } catch (error) {
                 if (token !== generation) return
@@ -304,8 +357,8 @@ window.__ModuleLoader__.load({
             }
             const target = gitUpdateTarget(hit.entry)
             patchRow(index, target === undefined
-              ? { phase: 'current', source: t('sourceGit')(hit.label) }
-              : { phase: 'update', source: t('sourceGit')(hit.label), target: { version: target.version, spec: target.install.spec } })
+              ? { phase: 'current', source: t('sourceGit')(hit.label), updated: gitUpdatedAt(hit.entry, row.version) }
+              : { phase: 'update', source: t('sourceGit')(hit.label), target: { version: target.version, spec: target.install.spec }, updated: gitUpdatedAt(hit.entry, row.version) })
           }
 
           const total = rows.length
@@ -572,6 +625,7 @@ window.__ModuleLoader__.load({
                 h('th', null, t('colName')),
                 h('th', { style: { width: '110px' } }, t('colCurrent')),
                 h('th', { style: { width: '150px' } }, t('colTarget')),
+                h('th', { style: { width: '110px' } }, t('colUpdated')),
                 h('th', { style: { width: '170px' } }, t('colSource')),
                 h('th', { style: { width: '120px' } }, t('colStatus')))),
               h('tbody', null, rows.map(row => h('tr', { key: row.name },
@@ -587,6 +641,7 @@ window.__ModuleLoader__.load({
                   detailOf(row) === undefined ? null : h('div', { className: 'bulkUpdate-muted' }, detailOf(row))),
                 h('td', { className: 'bulkUpdate-muted' }, row.version ?? '—'),
                 h('td', null, row.target === undefined ? '—' : row.target.version),
+                h('td', { className: 'bulkUpdate-muted' }, publishedDateText(row.updated) ?? '—'),
                 h('td', { className: 'bulkUpdate-muted' }, row.source ?? (row.kind === 'git' ? t('sourceGitUnknown') : t('sourceRegistry'))),
                 h('td', null, statusOf(row)))))),
           h('div', { className: 'bulkUpdate-footer' },
