@@ -1,20 +1,51 @@
 {
-  "name": "@local/dsh-plugin-bulk-update",
+  "name": "@zhilincom/dsh-plugin-bulk-update",
   "version": "0.1.0",
   "description": "在插件页新增一个标签页，一次检查并批量更新所有可升级的插件，规则与官方单个更新一致。",
-  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhilincom/dsh-plugin-bulk-update.git"
+  },
+  "homepage": "https://github.com/zhilincom/dsh-plugin-bulk-update#readme",
+  "bugs": {
+    "url": "https://github.com/zhilincom/dsh-plugin-bulk-update/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "plugin-manager",
+    "bulk-update"
+  ],
   "type": "module",
   "exports": {
     ".": "./index.js",
-    "./client": "./client.js"
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json"
   },
-  "files": ["index.js", "client.js", "cordis.patch.yml"],
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json"
+  ],
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "engines": {
+    "dsh": "^0.2.3-alpha.2"
+  },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-plugin-manager"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
     }
   }
 }

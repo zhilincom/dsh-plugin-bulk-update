@@ -1,10 +1,20 @@
-# `@local/dsh-plugin-bulk-update`
+# `@zhilincom/dsh-plugin-bulk-update`
 
 在 DeepSeek Harness 的**插件**页面新增一个「Plugins批量更新」标签页：一次检查所有已启用插件（npm 与 Git 两种来源），勾选后按官方单个更新的同一套规则批量执行。
 
 官方插件页只能进入每个插件的详情页逐个更新；本插件把「检查版本 → 选择目标版本 → 调用 `pluginManager.updateBundle` → 失败恢复」的流程串起来，单包语义完全复用 Host 的 `pluginManager` 服务。
 
 ## 安装
+
+### 从 GitHub 安装（推荐）
+
+```bash
+dsh plugin add github:zhilincom/dsh-plugin-bulk-update
+```
+
+装好后打开 Harness 的**插件**页面，在「已安装插件」里打开本插件详情，把「包含的组件」里的 `bulk-update` 开关切到开启，再刷新页面。
+
+### 本地目录安装（开发）
 
 1. 打开 Harness 的**插件**页面。
 2. 「添加插件」→「安装第三方插件」→ 输入本目录的绝对路径（例如 `C:\path\to\dsh-plugin-bulk-update`）→「安装」。
@@ -46,10 +56,13 @@
 ## 文件结构
 
 ```
-package.json         # bundle 清单：dsh.bundle.patch + dsh.client（web 端立即激活）
+package.json         # bundle 清单：license/engines.dsh + dsh.bundle.patch + dsh.client（web 端立即激活）
 cordis.patch.yml     # 向 profile 插入 bulk-update 组件
 index.js             # Host 半边（空实现，本插件不需要 Host 代码）
 client.js            # 浏览器端 bundle：注册 plugins.tab 标签页与全部 UI
+locale/zh.json       # 插件管理页显示的标题与简介（中文）
+locale/en.json       # 插件管理页显示的标题与简介（英文）
+test/smoke.test.js   # 清单、补丁、客户端契约与 README 安装命令的冒烟测试
 ```
 
 ### 为什么是纯客户端插件
@@ -59,6 +72,7 @@ client.js            # 浏览器端 bundle：注册 plugins.tab 标签页与全�
 ## 本地开发与验证
 
 - 语法检查：`node --check client.js`
+- 冒烟测试：`npm test`（或 `node --test test/`），检查清单、补丁、客户端契约与 README 安装命令
 - 动态验证建议在独立实例中进行，避免影响日常使用的 profile：
 
 ```powershell

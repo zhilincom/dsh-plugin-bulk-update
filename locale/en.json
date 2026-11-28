@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Plugins bulk update",
+    "description": "Check every updatable npm or index plugin at once and update the selected ones serially, using the same version and recovery rules as a single update. After installation a \"Plugins bulk update\" tab appears on the Plugins page: it checks automatically, updates the selected plugins one by one, skips failures, and ends with a per-package summary."
+  }
+}

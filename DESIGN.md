@@ -462,7 +462,7 @@ run.current = undefined
 | 项 | 决定 |
 | --- | --- |
 | tab 名称 | 「Plugins批量更新」 |
-| 包名 | `@local/dsh-plugin-bulk-update`（本地使用） |
+| 包名 | `@zhilincom/dsh-plugin-bulk-update`（上架用；本地目录安装不受影响） |
 | 默认勾选 | 所有 `phase === 'update'` 的行默认勾选 |
 | 开始前确认 | 需要，弹窗列出将更新的包与版本变化（§5.3） |
 | git 更新 | **纳入批量**，目标版本与 `spec` 来自市场索引，规则复制官方 `updateTarget`（§1.3） |

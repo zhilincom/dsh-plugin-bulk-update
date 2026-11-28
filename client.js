@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-plugin-bulk-update',
+  id: '@zhilincom/dsh-plugin-bulk-update',
   factory(require) {
     const React = require('react')
     const h = React.createElement
