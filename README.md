@@ -8,9 +8,23 @@
 
 ### 从 GitHub 安装（推荐）
 
+`dsh plugin` 的 `--profile` 是必填项，且必须紧跟在 `plugin` 之后。请按你实际运行的 profile 选择命令。
+
+**Desktop 应用（profile `desktop`）**
+
 ```bash
-dsh plugin add github:zhilincom/dsh-plugin-bulk-update
+dsh plugin --profile desktop add github:zhilincom/dsh-plugin-bulk-update
 ```
+
+Desktop 需至少启动过一次以初始化 profile，并在执行命令前完全退出 Desktop。只有 Desktop 安装自带的 `dsh` 允许管理 `desktop` profile，其他来源的 CLI 会报 `profile "desktop" is managed exclusively by the Electron application`。
+
+**CLI / Web（profile `web`）**
+
+```bash
+dsh plugin --profile web add github:zhilincom/dsh-plugin-bulk-update
+```
+
+使用其他自定义 profile 时把 `web` 换成对应名称（例如 `dsh plugin --profile tui add github:zhilincom/dsh-plugin-bulk-update`）；profile 尚不存在时会按默认模板初始化。
 
 装好后打开 Harness 的**插件**页面，在「已安装插件」里打开本插件详情，把「包含的组件」里的 `bulk-update` 开关切到开启，再刷新页面。
 

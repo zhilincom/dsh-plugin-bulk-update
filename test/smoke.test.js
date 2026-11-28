@@ -35,10 +35,18 @@ test('client bundle registers the plugins.tab entry with the manifest id', async
   assert.equal(typeof captured.factory, 'function')
 })
 
-test('README documents the GitHub install command', async () => {
+test('README documents the profile-scoped GitHub install commands', async () => {
   const readme = await read('README.md')
   assert.ok(
-    readme.includes('dsh plugin add github:zhilincom/dsh-plugin-bulk-update'),
-    'README must document the GitHub install command',
+    readme.includes('dsh plugin --profile desktop add github:zhilincom/dsh-plugin-bulk-update'),
+    'README must document the GitHub install command for the desktop profile',
+  )
+  assert.ok(
+    readme.includes('dsh plugin --profile web add github:zhilincom/dsh-plugin-bulk-update'),
+    'README must document the GitHub install command for the web profile',
+  )
+  assert.ok(
+    !readme.includes('dsh plugin add '),
+    'README must not document dsh plugin without --profile',
   )
 })
