@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Plugins bulk update",
-    "description": "Check every updatable npm or index plugin at once and update the selected ones serially, using the same version and recovery rules as a single update. After installation a \"Plugins bulk update\" tab appears on the Plugins page: it checks automatically, updates the selected plugins one by one, skips failures, and ends with a per-package summary."
+    "description": "Check every updatable npm, index, or GitHub-commit plugin at once and update the selected ones serially. A GitHub package missing from every index has its default branch checked directly: a higher version uses the official update, while a new commit without a version bump is reinstalled. After installation a \"Plugins bulk update\" tab appears on the Plugins page: it checks automatically, updates the selected plugins one by one, skips failures, and ends with a per-package summary."
   }
 }

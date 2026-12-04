@@ -1,7 +1,7 @@
 {
   "name": "@zhilincom/dsh-plugin-bulk-update",
   "version": "0.1.0",
-  "description": "在插件页新增一个标签页，一次检查并批量更新所有可升级的插件，规则与官方单个更新一致。",
+  "description": "在插件页新增一个标签页，一次检查并批量更新所有可升级的插件（npm、插件索引与 GitHub 最新提交）。",
   "license": "MIT",
   "repository": {
     "type": "git",

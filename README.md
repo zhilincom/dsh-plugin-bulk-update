@@ -1,8 +1,8 @@
 # `@zhilincom/dsh-plugin-bulk-update`
 
-在 DeepSeek Harness 的**插件**页面新增一个「Plugins批量更新」标签页：一次检查所有已启用插件（npm 与 Git 两种来源），勾选后按官方单个更新的同一套规则批量执行。
+在 DeepSeek Harness 的**插件**页面新增一个「Plugins批量更新」标签页：一次检查所有已启用插件（npm、插件索引与 GitHub 提交三种来源），勾选后按官方单个更新的规则批量执行；索引未收录的 GitHub 包直接检查仓库最新提交。
 
-官方插件页只能进入每个插件的详情页逐个更新；本插件把「检查版本 → 选择目标版本 → 调用 `pluginManager.updateBundle` → 失败恢复」的流程串起来，单包语义完全复用 Host 的 `pluginManager` 服务。
+官方插件页只能进入每个插件的详情页逐个更新；本插件把「检查版本 → 选择目标版本 → 调用 `pluginManager.updateBundle` → 失败恢复」的流程串起来，单包语义完全复用 Host 的 `pluginManager` 服务。GitHub 安装的包即使没有被任何插件索引收录，也会直接检查仓库默认分支的最新提交：版本号变大走官方更新，只有提交变化时走「移除 + 安装」重装。
 
 ## 安装
 
@@ -38,31 +38,33 @@ dsh plugin --profile web add github:zhilincom/dsh-plugin-bulk-update
 ## 使用
 
 1. 打开「Plugins批量更新」。标签页会自动检查一遍所有可更新插件；也可随时点「重新检查」。
-2. 列表显示每个插件的当前版本、目标版本、最后更新、来源（`npm` / `Git · 索引名`）与状态。可更新的插件默认全部勾选，可手动取消。插件名不折行、单行完整显示；窗口过窄时表格横向滚动。
+2. 列表显示每个插件的当前版本、目标版本、最后更新、来源（`npm` / `Git · 索引名` / `GitHub · owner/repo`）与状态。可更新的插件默认全部勾选，可手动取消。插件名不折行、单行完整显示；窗口过窄时表格横向滚动。
 3. 点「更新 N 个插件」→ 确认弹窗（列出每个包的 `名称 当前 → 目标`）→「开始更新」。
 4. 执行期间按钮变为「取消」：点击后**当前包继续完成**，尚未开始的包被跳过并标记「已取消」（与官方「更新 = 移除 + 安装」不可中途打断一致）。
 5. 更新结束后停留在汇总页，显示每个包的结果与失败原因；点「刷新页面」手动刷新（刷新后回到会话首页，打开插件页可看到「上次批量更新」横幅）。更新完成后不会自动刷新页面。
 
-## 与官方更新逻辑的一致性
+## 与官方更新逻辑的关系
 
-| 环节 | registry（npm） | git（插件索引） |
+| 环节 | registry（npm） | git（插件索引 / GitHub） |
 | --- | --- | --- |
 | 候选来源 | `pluginManager.listBundles()`，取 `installed && availability === 'profile' && update !== undefined` | 同左，`update === 'git'` 的包 |
-| 版本列表 | `pluginManager.listVersions(name, {})` | `pluginMarket.listIndexes()` + 每个索引 `search(url, { sort: { kind: 'index' }, offset, limit: 100 })` 分页，按包名建表 |
-| 目标版本 | 复制官方 `updateTarget`：最新、非 deprecated、非 prerelease、`bundle === true` 且 `incompatible === undefined` | 复制官方 `updateTarget`：`update === true` 且 `compatibility` 可安装（`compatible` 或 `exempted`），优先 `defaultVersion`，否则最新非 prerelease |
-| 调用 | `updateBundle(name, version, { registry, requestId })` | `updateBundle(name, version, { spec, requestId })`，`spec` 必须是索引里 pinned 完整 commit |
+| 版本列表 | `pluginManager.listVersions(name, {})` | `pluginMarket.listIndexes()` + 每个索引 `search(url, { sort: { kind: 'index' }, offset, limit: 100 })` 分页，按包名建表；索引未收录且来源是 `github.com` 时，请求 `api.github.com/repos/{owner}/{repo}/commits?per_page=1` 取默认分支最新提交，再读该提交的 `package.json` 版本 |
+| 目标版本 | 复制官方 `updateTarget`：最新、非 deprecated、非 prerelease、`bundle === true` 且 `incompatible === undefined` | 有索引条目时复制官方 `updateTarget`（`update === true`、兼容、优先 `defaultVersion`）；GitHub 兜底时取新提交的 `package.json` 版本 |
+| 调用 | `updateBundle(name, version, { registry, requestId })` | 索引条目：`updateBundle(name, version, { spec, requestId })`；GitHub 兜底且版本号变大：同样走 `updateBundle`；仅提交变化：`removeBundle` + `installBundle(spec, { expected })`，失败时装回旧 spec |
 | 进度 | 订阅 `plugin-manager/update-state`，按 `requestId` 显示 checking / removing / installing / restoring | 同左 |
 | 失败恢复 | Host 在安装失败或取消后自动重装旧版本（npm 用 `name@旧版本`，git 用旧 spec） | 同左 |
-| 最后更新 | 展示用：检查阶段从 `pluginManager.registries()` 取 registry，直接请求 packument 的 `time[当前版本]`（8 秒超时，失败显示 `—`，不影响更新判定） | 展示用：取市场索引条目中当前版本条目的 `publishTimestamp` |
+| 最后更新 | 展示用：检查阶段从 `pluginManager.registries()` 取 registry，直接请求 packument 的 `time[当前版本]`（8 秒超时，失败显示 `—`，不影响更新判定） | 展示用：索引条目取当前版本的 `publishTimestamp`；GitHub 兜底取最新提交时间 |
 
 批量执行是**串行**的：Host 对 profile 的 `package.json` 有跨进程文件锁（`lockWaitMs` 默认 120 秒），并发更新会互相等待并可能交错「移除 + 安装」两个操作。串行也保证一次只破坏一个包的运行环境。
 
 ## 已知限制与行为
 
-- **Git 包**：只会出现在列表中，若已装版本是 pinned commit（40 位 hex）且某个已配置插件索引提供同名条目；未 pin 的 `github:owner/repo` 不会出现（官方 UI 也只对这类包开放更新）。批量更新不 clone、不推断 commit，只使用索引中的 `install.spec`。
+- **Git 包**：已装版本必须是 pinned commit（40 位 hex），否则 `pluginManager.listBundles()` 不会给出 `update: 'git'`（官方 UI 也只对这类包开放更新）。检查顺序是先查已配置的插件索引；索引没有同名条目且来源是 `github.com` 时，直接请求 `https://api.github.com/repos/{owner}/{repo}/commits?per_page=1` 取默认分支最新提交，再读该提交的 `package.json` 版本。
+- **GitHub 兜底的三条路径**：新版本号更大 → 走官方 `updateBundle`（有 Host 的失败回滚）；提交变了但版本号没变 → 走 `removeBundle` + `installBundle` 重装，失败时自动装回旧 spec；版本号更小（例如 force-push 回退）也按重装处理。重装依赖 HMR；没有 HMR 的 profile 上 `removeBundle` 会以 `stop-profile` 拒绝，插件不会被破坏。
+- **GitHub 兜底的限制**：只支持 `github.com`（GitLab/Bitbucket 仍需索引条目）；`api.github.com` 未认证限流为每小时 60 次（按 IP），失败时该行显示检查失败原因；需要浏览器能访问 `api.github.com` 与 `raw.githubusercontent.com`。
 - **多个索引**：同一个包出现在多个索引时，按插件设置中的索引顺序取**首个命中**，并在来源列显示该索引标题。
-- **检查阶段**：registry 包以 10 路并发调用 `listVersions`（官方 `checkAllVersions` 是串行，这里只为提速改成并发，单包判定规则不变），Git 包的各索引并发拉取条目；工具条显示「检查中 done/total」。每个索引最多翻 10 页（每页 100 条），超过上限的部分不会继续拉取。
-- **最后更新时间**：显示**当前已安装版本**在 registry 的发布时间（本地时区 `YYYY-MM-DD`）。官方 Host 的 `listVersions` 只返回比已装版本新的版本，拿不到当前版本时间，因此检查阶段额外直连 registry 读取 packument 的 `time` 字段；网络不可用或包从未发布过该版本时显示 `—`。该请求只用于展示，不参与更新判定，也不会向上游暴露除包名外的任何信息。Git 包取市场索引中同名条目当前版本的 `publishTimestamp`。
+- **检查阶段**：registry 包以 10 路并发调用 `listVersions`（官方 `checkAllVersions` 是串行，这里只为提速改成并发，单包判定规则不变），Git 包的各索引并发拉取条目；工具条显示「检查中 done/total」。每个索引最多翻 10 页（每页 100 条），超过上限的部分不会继续拉取（GitHub 兜底不受此限制）。
+- **最后更新时间**：显示**当前已安装版本**在 registry 的发布时间（本地时区 `YYYY-MM-DD`）。官方 Host 的 `listVersions` 只返回比已装版本新的版本，拿不到当前版本时间，因此检查阶段额外直连 registry 读取 packument 的 `time` 字段；网络不可用或包从未发布过该版本时显示 `—`。该请求只用于展示，不参与更新判定，也不会向上游暴露除包名外的任何信息。Git 包取市场索引中同名条目当前版本的 `publishTimestamp`；GitHub 兜底取最新提交时间。
 - **失败原因**：Host 的 `ChangeResult.error` 可能为空（例如 pnpm 已装版本与期望版本不符），插件会从 `packageResult.output` 中提取 `dsh: ... rejected ...` 行作为失败原因。
 - **取消**：只跳过尚未开始的包；正在执行的包由 Host 完成（成功或失败后自动恢复旧版本）。
 - 更新完成后是否需要**重启 Harness** 取决于包本身（`application: 'restart-required'` 时汇总会提示）。
@@ -73,7 +75,7 @@ dsh plugin --profile web add github:zhilincom/dsh-plugin-bulk-update
 package.json         # bundle 清单：license/engines.dsh + dsh.bundle.patch + dsh.client（web 端立即激活）
 cordis.patch.yml     # 向 profile 插入 bulk-update 组件
 index.js             # Host 半边（空实现，本插件不需要 Host 代码）
-client.js            # 浏览器端 bundle：注册 plugins.tab 标签页与全部 UI
+client.js            # 浏览器端 bundle：注册 plugins.tab 标签页、全部 UI 与 GitHub 提交检查
 locale/zh.json       # 插件管理页显示的标题与简介（中文）
 locale/en.json       # 插件管理页显示的标题与简介（英文）
 test/smoke.test.js   # 清单、补丁、客户端契约与 README 安装命令的冒烟测试
@@ -81,7 +83,7 @@ test/smoke.test.js   # 清单、补丁、客户端契约与 README 安装命令�
 
 ### 为什么是纯客户端插件
 
-`plugins.tab` 的 owner props 只提供 `install` / `update`（仅 git）/ `openPackage`，没有 registry 更新入口；标签页自行调用 `ctx.remote.pluginManager` 的远程方法即可完成全部工作，无需新增 Host 服务（第三方插件也不必处理 typert 生成）。运行状态放在 `apply` 级的 controller 中：页面以 `only: tab` 渲染标签页，切走即卸载组件，状态必须存活在组件之外。
+`plugins.tab` 的 owner props 只提供 `install` / `update`（仅 git）/ `openPackage`，没有 registry 更新入口；标签页自行调用 `ctx.remote.pluginManager` 的远程方法即可完成全部工作，无需新增 Host 服务（第三方插件也不必处理 typert 生成）。GitHub 提交检查由浏览器直接请求 `api.github.com` / `raw.githubusercontent.com`（两者都返回 `Access-Control-Allow-Origin: *`），所以 Host 仍然不需要新代码。运行状态放在 `apply` 级的 controller 中：页面以 `only: tab` 渲染标签页，切走即卸载组件，状态必须存活在组件之外。
 
 ## 本地开发与验证
 

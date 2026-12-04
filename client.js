@@ -5,11 +5,13 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const NS = 'bulkUpdate'
     const LAST_RUN_KEY = 'bulkUpdate:lastRun'
+    // 批量更新不列出自己：重装自己会在执行途中卸载当前标签页。
+    const PACKAGE_NAME = '@zhilincom/dsh-plugin-bulk-update'
 
     const dictionaries = {
       zh: {
         title: 'Plugins批量更新',
-        subtitle: '一次检查并更新所有可从 npm 或插件索引升级的插件。更新逻辑与插件页的单个更新一致。',
+        subtitle: '一次检查并更新所有可从 npm、插件索引或 GitHub 最新提交升级的插件。版本号递增的走官方更新，仅有新提交时走重装。',
         recheck: '重新检查',
         checking: '检查中…',
         checkingProgress: (done, total) => `检查中 ${done}/${total}`,
@@ -24,6 +26,7 @@ window.__ModuleLoader__.load({
         colStatus: '状态',
         sourceRegistry: 'npm',
         sourceGit: (index) => `Git · ${index}`,
+        sourceGitHub: (repo) => `GitHub · ${repo}`,
         sourceGitUnknown: 'Git',
         statusChecking: '检查中…',
         statusUpdate: '可更新',
@@ -37,6 +40,10 @@ window.__ModuleLoader__.load({
         checkedAt: (time) => `上次检查：${time}`,
         notChecked: '尚未检查',
         gitPending: '需要插件索引',
+        gitReinstallHint: '有新提交，版本号未变，将重装',
+        gitVersionUnknown: '无法读取新提交的 package.json 版本号',
+        gitVersionCompare: (from, to) => `无法比较版本号 ${from} 与 ${to}`,
+        gitCheckFailed: 'GitHub 检查失败：',
         confirmTitle: (n) => `更新 ${n} 个插件`,
         confirmBody: '将按上表顺序逐个更新。每个插件都会走与插件页相同的检查、移除、安装步骤；某一个失败不会影响后面的插件。',
         confirmStart: '开始更新',
@@ -60,7 +67,7 @@ window.__ModuleLoader__.load({
       },
       en: {
         title: 'Bulk plugin updates',
-        subtitle: 'Check and update every plugin once, using the same rules as the single update on the Plugins page.',
+        subtitle: 'Check and update every plugin once from npm, a plugin index, or the latest GitHub commit. A newer version uses the official update; a new commit without a version bump is reinstalled.',
         recheck: 'Check again',
         checking: 'Checking…',
         checkingProgress: (done, total) => `Checking ${done}/${total}`,
@@ -75,6 +82,7 @@ window.__ModuleLoader__.load({
         colStatus: 'Status',
         sourceRegistry: 'npm',
         sourceGit: (index) => `Git · ${index}`,
+        sourceGitHub: (repo) => `GitHub · ${repo}`,
         sourceGitUnknown: 'Git',
         statusChecking: 'Checking…',
         statusUpdate: 'Update available',
@@ -88,6 +96,10 @@ window.__ModuleLoader__.load({
         checkedAt: (time) => `Last check: ${time}`,
         notChecked: 'Not checked yet',
         gitPending: 'Needs a plugin index',
+        gitReinstallHint: 'New commit, same version; it will be reinstalled',
+        gitVersionUnknown: 'The new commit has no readable package.json version',
+        gitVersionCompare: (from, to) => `Cannot compare versions ${from} and ${to}`,
+        gitCheckFailed: 'GitHub check failed: ',
         confirmTitle: (n) => `Update ${n} plugin${n === 1 ? '' : 's'}`,
         confirmBody: 'Plugins are updated one after another. Each one runs the same check, remove and install steps as the single update on the Plugins page; one failure does not stop the rest.',
         confirmStart: 'Start update',
@@ -168,6 +180,122 @@ window.__ModuleLoader__.load({
       if (entry === undefined || version === undefined) return undefined
       const found = entry.versions.find(item => item.version === version)
       return found === undefined ? undefined : found.publishTimestamp
+    }
+
+    // 直接问 GitHub 的设置：索引未收录的 GitHub 安装包也能检查新提交。
+    const GITHUB_API = 'https://api.github.com'
+    const GITHUB_RAW = 'https://raw.githubusercontent.com'
+    const GITHUB_TIMEOUT_MS = 8000
+    const GITHUB_CACHE_MS = 5 * 60 * 1000
+    const githubCache = new Map()
+
+    function readJson(url) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => { controller.abort() }, GITHUB_TIMEOUT_MS)
+      return fetch(url, { signal: controller.signal, headers: { accept: 'application/vnd.github+json' } })
+        .then((response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`)
+          return response.json()
+        })
+        .finally(() => { clearTimeout(timer) })
+    }
+
+    function cached(key, produce) {
+      const found = githubCache.get(key)
+      if (found !== undefined && found.expiresAt > Date.now()) return Promise.resolve(found.value)
+      return produce().then((value) => {
+        githubCache.set(key, { value, expiresAt: Date.now() + GITHUB_CACHE_MS })
+        return value
+      })
+    }
+
+    // 从已安装的 source 里解析出 GitHub 仓库、已装 commit 和 path: 目录。
+    function githubSourceOf(source) {
+      if (typeof source !== 'string' || source === '') return undefined
+      let owner
+      let repo
+      let fragment
+      const shorthand = /^github:([^/#\s]+)\/([^/#\s]+)(?:#(.*))?$/i.exec(source)
+      const url = /^(?:git\+)?(?:https?|ssh):\/\/(?:[^@/]+@)?github\.com\/([^/#\s]+)\/([^/#\s]+?)(?:\.git)?(?:#(.*))?$/i.exec(source)
+      if (shorthand !== null) {
+        owner = shorthand[1]
+        repo = shorthand[2]
+        fragment = shorthand[3]
+      } else if (url !== null) {
+        owner = url[1]
+        repo = url[2]
+        fragment = url[3]
+      } else {
+        return undefined
+      }
+      let commit
+      let directory
+      for (const part of (fragment ?? '').split('&')) {
+        if (part.startsWith('path:')) directory = part.slice('path:'.length).replace(/^\/+|\/+$/g, '')
+        else if (/^[0-9a-f]{40}$/i.test(part)) commit = part
+      }
+      if (commit === undefined) return undefined
+      return { owner, repo, commit, directory: directory ?? '', fullName: `${owner}/${repo}` }
+    }
+
+    function githubSpecOf(source, sha) {
+      const suffix = source.directory === '' ? sha : `${sha}&path:${source.directory}`
+      return `github:${source.owner}/${source.repo}#${suffix}`
+    }
+
+    function latestGithubCommit(source) {
+      const key = 'commit:' + `${source.owner}/${source.repo}`.toLowerCase()
+      return cached(key, () => readJson(`${GITHUB_API}/repos/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repo)}/commits?per_page=1`)
+        .then((data) => {
+          const first = Array.isArray(data) ? data[0] : undefined
+          if (first === undefined || typeof first.sha !== 'string') throw new Error('GitHub returned no commit')
+          return { sha: first.sha, date: typeof first.commit?.author?.date === 'string' ? first.commit.author.date : undefined }
+        }))
+    }
+
+    function githubPackageVersion(source, sha) {
+      const directory = source.directory === '' ? '' : `${source.directory}/`
+      const key = `manifest:${source.owner}/${source.repo}@${sha}:${directory}`.toLowerCase()
+      return cached(key, () => readJson(`${GITHUB_RAW}/${source.owner}/${source.repo}/${sha}/${directory}package.json`)
+        .then((data) => typeof data.version === 'string' ? data.version : undefined))
+    }
+
+    function parseSemver(value) {
+      const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(value).trim())
+      if (match === null) return undefined
+      return { core: [Number(match[1]), Number(match[2]), Number(match[3])], pre: match[4] === undefined ? [] : match[4].split('.') }
+    }
+
+    // 只需判断“新版本是否更大”，覆盖数字段与预发布段的 SemVer 先后。
+    function compareSemver(left, right) {
+      const a = parseSemver(left)
+      const b = parseSemver(right)
+      if (a === undefined || b === undefined) return undefined
+      for (let i = 0; i < 3; i++) {
+        if (a.core[i] !== b.core[i]) return a.core[i] < b.core[i] ? -1 : 1
+      }
+      if (a.pre.length === 0 && b.pre.length === 0) return 0
+      if (a.pre.length === 0) return 1
+      if (b.pre.length === 0) return -1
+      const length = Math.max(a.pre.length, b.pre.length)
+      for (let i = 0; i < length; i++) {
+        const p = a.pre[i]
+        const q = b.pre[i]
+        if (p === undefined) return -1
+        if (q === undefined) return 1
+        const numericP = /^\d+$/.test(p)
+        const numericQ = /^\d+$/.test(q)
+        if (numericP && numericQ) {
+          if (Number(p) !== Number(q)) return Number(p) < Number(q) ? -1 : 1
+        } else if (numericP) {
+          return -1
+        } else if (numericQ) {
+          return 1
+        } else if (p !== q) {
+          return p < q ? -1 : 1
+        }
+      }
+      return 0
     }
 
     function readLastRun() {
@@ -293,12 +421,15 @@ window.__ModuleLoader__.load({
           }
           const answer = await ctx.remote.pluginManager.listBundles()
           if (!answer.ok) throw new Error(answer.error.message)
-          const bundles = answer.value.filter(bundle => bundle.installed && bundle.availability === 'profile' && bundle.update !== undefined)
+          const bundles = answer.value.filter(bundle => bundle.installed && bundle.availability === 'profile'
+            && bundle.update !== undefined && bundle.name !== PACKAGE_NAME)
           if (token !== generation) return
           const rows = bundles.map(bundle => ({
             name: bundle.name,
             version: bundle.version,
             kind: bundle.update,
+            enabled: bundle.enabled,
+            sourceSpec: bundle.source,
             phase: 'pending',
             target: undefined,
             registry: undefined,
@@ -346,19 +477,68 @@ window.__ModuleLoader__.load({
               return
             }
             patchRow(index, { phase: 'checking' })
-            if (gitError !== undefined) {
-              patchRow(index, { phase: 'error', detail: gitError })
-              return
-            }
             const hit = gitEntries.get(row.name)
-            if (hit === undefined) {
-              patchRow(index, { phase: 'refused', detail: t('gitPending') })
+            if (hit !== undefined) {
+              const target = gitUpdateTarget(hit.entry)
+              patchRow(index, target === undefined
+                ? { phase: 'current', source: t('sourceGit')(hit.label), updated: gitUpdatedAt(hit.entry, row.version) }
+                : { phase: 'update', source: t('sourceGit')(hit.label), target: { version: target.version, spec: target.install.spec, mode: 'update' }, updated: gitUpdatedAt(hit.entry, row.version) })
               return
             }
-            const target = gitUpdateTarget(hit.entry)
-            patchRow(index, target === undefined
-              ? { phase: 'current', source: t('sourceGit')(hit.label), updated: gitUpdatedAt(hit.entry, row.version) }
-              : { phase: 'update', source: t('sourceGit')(hit.label), target: { version: target.version, spec: target.install.spec }, updated: gitUpdatedAt(hit.entry, row.version) })
+            await checkGithubRow(index, row, gitError)
+          }
+
+          // 索引里没有这个包时，直接问 GitHub 默认分支的最新提交：
+          // 版本号变大走官方 updateBundle，仅提交变化则走「移除 + 安装」重装。
+          async function checkGithubRow(index, row, indexError) {
+            const source = githubSourceOf(row.sourceSpec)
+            if (source === undefined) {
+              patchRow(index, { phase: 'refused', detail: indexError ?? t('gitPending') })
+              return
+            }
+            try {
+              const latest = await latestGithubCommit(source)
+              if (token !== generation) return
+              if (latest.sha.toLowerCase() === source.commit.toLowerCase()) {
+                patchRow(index, { phase: 'current', source: t('sourceGitHub')(source.fullName), updated: latest.date })
+                return
+              }
+              let version
+              try {
+                version = await githubPackageVersion(source, latest.sha)
+              } catch (error) {
+                version = undefined
+              }
+              if (token !== generation) return
+              if (version === undefined) {
+                patchRow(index, { phase: 'refused', detail: t('gitVersionUnknown'), source: t('sourceGitHub')(source.fullName), updated: latest.date })
+                return
+              }
+              const order = compareSemver(version, row.version)
+              if (order === undefined) {
+                patchRow(index, { phase: 'refused', detail: t('gitVersionCompare')(row.version, version), source: t('sourceGitHub')(source.fullName), updated: latest.date })
+                return
+              }
+              if (order <= 0) {
+                patchRow(index, {
+                  phase: 'update',
+                  source: t('sourceGitHub')(source.fullName),
+                  updated: latest.date,
+                  detail: t('gitReinstallHint'),
+                  target: { version, spec: githubSpecOf(source, latest.sha), mode: 'reinstall' },
+                })
+                return
+              }
+              patchRow(index, {
+                phase: 'update',
+                source: t('sourceGitHub')(source.fullName),
+                updated: latest.date,
+                target: { version, spec: githubSpecOf(source, latest.sha), mode: 'update' },
+              })
+            } catch (error) {
+              if (token !== generation) return
+              patchRow(index, { phase: 'error', detail: t('gitCheckFailed') + messageOf(error) })
+            }
           }
 
           const total = rows.length
@@ -433,6 +613,54 @@ window.__ModuleLoader__.load({
         return t('rowFailed')
       }
 
+      // 恢复用于「重装」路径：先移除，再安装目标提交；任一步失败就装回旧 spec。
+      async function restoreRow(row, index, spec) {
+        patchRow(index, { runStep: 'restoring' })
+        try {
+          const answer = await ctx.remote.pluginManager.installBundle(spec, { enabled: row.enabled !== false })
+          return answer.ok && (answer.value.application === 'applied' || answer.value.application === 'restart-required')
+        } catch (error) {
+          return false
+        }
+      }
+
+      async function reinstallRow(row, index, requestId) {
+        const previous = row.sourceSpec
+        patchRow(index, { runStep: 'removing' })
+        const removal = await ctx.remote.pluginManager.removeBundle(row.name)
+        if (!removal.ok) return { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: removal.error.message }
+        if (removal.value.application === 'cancelled') return { name: row.name, from: row.version, to: row.target.version, status: 'cancelled' }
+        if (removal.value.application !== 'applied' && removal.value.application !== 'restart-required') {
+          return { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: failureDetail(removal.value) }
+        }
+        patchRow(index, { runStep: 'installing' })
+        let install
+        try {
+          install = await ctx.remote.pluginManager.installBundle(row.target.spec, {
+            enabled: row.enabled !== false,
+            requestId,
+            expected: { name: row.name, version: row.target.version },
+          })
+        } catch (error) {
+          const restored = await restoreRow(row, index, previous)
+          return {
+            name: row.name, from: row.version, to: row.target.version, status: 'failed',
+            error: messageOf(error) + (restored ? '（已恢复旧版本）' : '（恢复旧版本失败，请在插件页手动重装）'),
+          }
+        }
+        if (install.ok) {
+          const application = install.value.application
+          if (application === 'applied') return { name: row.name, from: row.version, to: row.target.version, status: 'updated' }
+          if (application === 'restart-required') return { name: row.name, from: row.version, to: row.target.version, status: 'restart' }
+        }
+        const detail = install.ok ? failureDetail(install.value) : install.error.message
+        const restored = await restoreRow(row, index, previous)
+        return {
+          name: row.name, from: row.version, to: row.target.version, status: 'failed',
+          error: detail + (restored ? '（已恢复旧版本）' : '（恢复旧版本失败，请在插件页手动重装）'),
+        }
+      }
+
       async function run() {
         const queued = selectedRows()
         if (queued.length === 0) return
@@ -460,18 +688,22 @@ window.__ModuleLoader__.load({
             patchRow(index, { runStatus: 'running', runStep: 'checking', runError: undefined })
             let outcome
             try {
-              const answer = await ctx.remote.pluginManager.updateBundle(row.name, row.target.version, row.kind === 'git'
-                ? { spec: row.target.spec, requestId }
-                : { registry: row.registry, requestId })
-              if (!answer.ok) {
-                outcome = { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: answer.error.message }
+              if (row.target.mode === 'reinstall') {
+                outcome = await reinstallRow(row, index, requestId)
               } else {
-                const value = answer.value
-                const application = value.result.application
-                if (application === 'applied') outcome = { name: row.name, from: value.from, to: value.to, status: 'updated' }
-                else if (application === 'restart-required') outcome = { name: row.name, from: value.from, to: value.to, status: 'restart' }
-                else if (application === 'cancelled') outcome = { name: row.name, from: value.from, to: value.to, status: 'cancelled' }
-                else outcome = { name: row.name, from: value.from, to: value.to, status: 'failed', error: failureDetail(value.result) }
+                const answer = await ctx.remote.pluginManager.updateBundle(row.name, row.target.version, row.kind === 'git'
+                  ? { spec: row.target.spec, requestId }
+                  : { registry: row.registry, requestId })
+                if (!answer.ok) {
+                  outcome = { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: answer.error.message }
+                } else {
+                  const value = answer.value
+                  const application = value.result.application
+                  if (application === 'applied') outcome = { name: row.name, from: value.from, to: value.to, status: 'updated' }
+                  else if (application === 'restart-required') outcome = { name: row.name, from: value.from, to: value.to, status: 'restart' }
+                  else if (application === 'cancelled') outcome = { name: row.name, from: value.from, to: value.to, status: 'cancelled' }
+                  else outcome = { name: row.name, from: value.from, to: value.to, status: 'failed', error: failureDetail(value.result) }
+                }
               }
             } catch (error) {
               outcome = { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: messageOf(error) }
