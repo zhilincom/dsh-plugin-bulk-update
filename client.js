@@ -391,7 +391,8 @@ window.__ModuleLoader__.load({
             const value = result.value
             fetchedAt = value.fetchedAt
             pages.push(value)
-            if (value.nextOffset === undefined || value.nextOffset >= value.total) break
+            // 最后一页的 nextOffset 是 null（Host 契约为 number | null），不能拿它当下一页地址。
+            if (value.nextOffset === undefined || value.nextOffset === null || value.nextOffset >= value.total) break
             offset = value.nextOffset
           }
           return { index, pages, failure: undefined }
