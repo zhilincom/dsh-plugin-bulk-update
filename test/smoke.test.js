@@ -35,6 +35,12 @@ test('client bundle registers the plugins.tab entry with the manifest id', async
   assert.equal(typeof captured.factory, 'function')
 })
 
+test('host and client agree on the patch-binding route', async () => {
+  const route = '/api/dsh-plugin-bulk-update/patch-bindings'
+  assert.ok((await read('index.js')).includes(route), 'index.js must register the route the client reads')
+  assert.ok((await read('client.js')).includes(route), 'client.js must read the route the host answers')
+})
+
 test('README documents the profile-scoped GitHub install commands', async () => {
   const readme = await read('README.md')
   assert.ok(
@@ -50,3 +56,11 @@ test('README documents the profile-scoped GitHub install commands', async () => 
     'README must not document dsh plugin without --profile',
   )
 })
+
+test('client falls back to an overwrite install when removal is refused', async () => {
+  const source = await read('client.js')
+  assert.ok(source.includes("'bundle-in-use'"), 'client must recognise the in-use removal error')
+  assert.ok(source.includes("'stop-profile'"), 'client must recognise the restart-only removal error')
+  assert.ok(source.includes('installBundle('), 'client must fall back to installBundle over the running plugin')
+})
+

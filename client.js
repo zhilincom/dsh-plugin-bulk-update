@@ -7,6 +7,8 @@ window.__ModuleLoader__.load({
     const LAST_RUN_KEY = 'bulkUpdate:lastRun'
     // 批量更新不列出自己：重装自己会在执行途中卸载当前标签页。
     const PACKAGE_NAME = '@zhilincom/dsh-plugin-bulk-update'
+    // 官方 Remote 不暴露 profile 的 pnpm 补丁绑定，Host 半边为此提供这条只读路由。
+    const PATCH_BINDINGS_ROUTE = '/api/dsh-plugin-bulk-update/patch-bindings'
 
     const dictionaries = {
       zh: {
@@ -43,7 +45,10 @@ window.__ModuleLoader__.load({
         gitReinstallHint: '有新提交，版本号未变，将重装',
         gitVersionUnknown: '无法读取新提交的 package.json 版本号',
         gitVersionCompare: (from, to) => `无法比较版本号 ${from} 与 ${to}`,
+        patchBoundSame: (version) => `本地补丁绑定 ${version}，升级后补丁会失效（未自动勾选）`,
+        patchBoundOther: (patchVersion, installed) => `本地补丁绑定 ${patchVersion}，与已装 ${installed} 不符（未自动勾选）`,
         gitCheckFailed: 'GitHub 检查失败：',
+        overwriteRunning: '插件正在运行，跳过移除直接覆盖安装（重启后生效）',
         confirmTitle: (n) => `更新 ${n} 个插件`,
         confirmBody: '将按上表顺序逐个更新。每个插件都会走与插件页相同的检查、移除、安装步骤；某一个失败不会影响后面的插件。',
         confirmStart: '开始更新',
@@ -99,7 +104,10 @@ window.__ModuleLoader__.load({
         gitReinstallHint: 'New commit, same version; it will be reinstalled',
         gitVersionUnknown: 'The new commit has no readable package.json version',
         gitVersionCompare: (from, to) => `Cannot compare versions ${from} and ${to}`,
+        patchBoundSame: (version) => `Local patch pinned to ${version}; it stops applying after an upgrade (not auto-selected)`,
+        patchBoundOther: (patchVersion, installed) => `Local patch pinned to ${patchVersion}, but ${installed} is installed (not auto-selected)`,
         gitCheckFailed: 'GitHub check failed: ',
+        overwriteRunning: 'Plugin is running; removal skipped and installed over it (takes effect after restart)',
         confirmTitle: (n) => `Update ${n} plugin${n === 1 ? '' : 's'}`,
         confirmBody: 'Plugins are updated one after another. Each one runs the same check, remove and install steps as the single update on the Plugins page; one failure does not stop the rest.',
         confirmStart: 'Start update',
@@ -159,6 +167,26 @@ window.__ModuleLoader__.load({
     function labelOf(title) {
       if (typeof title === 'string') return title
       return title === undefined || title === null ? undefined : title.zh ?? title.en
+    }
+
+    // 读取 profile 里按版本绑定的 pnpm 补丁（packages 名 → 绑定版本）；Host 半边不可用时静默降级。
+    function patchBindingList() {
+      return fetch(PATCH_BINDINGS_ROUTE, { cache: 'no-store', headers: { accept: 'application/json' } })
+        .then((response) => {
+          if (!response.ok) return new Map()
+          return response.json().then((body) => {
+            const bindings = new Map()
+            const list = body === null || body === undefined ? undefined : body.bindings
+            if (!Array.isArray(list)) return bindings
+            for (const binding of list) {
+              if (binding === null || typeof binding !== 'object') continue
+              if (typeof binding.name !== 'string' || typeof binding.version !== 'string') continue
+              if (!bindings.has(binding.name)) bindings.set(binding.name, binding)
+            }
+            return bindings
+          })
+        })
+        .catch(() => new Map())
     }
 
     function publishedDateText(stamp) {
@@ -350,7 +378,8 @@ window.__ModuleLoader__.load({
 
       function applyDefaultSelection(rows) {
         const selected = {}
-        for (const row of rows) if (row.phase === 'update') selected[row.name] = true
+        // 有版本绑定补丁的行不自动勾选：升级会让补丁失效，交给用户自己决定。
+        for (const row of rows) if (row.phase === 'update' && row.patchBinding === undefined) selected[row.name] = true
         store.patch({ selected })
       }
 
@@ -425,12 +454,15 @@ window.__ModuleLoader__.load({
           const bundles = answer.value.filter(bundle => bundle.installed && bundle.availability === 'profile'
             && bundle.update !== undefined && bundle.name !== PACKAGE_NAME)
           if (token !== generation) return
+          const bindings = await patchBindingList()
+          if (token !== generation) return
           const rows = bundles.map(bundle => ({
             name: bundle.name,
             version: bundle.version,
             kind: bundle.update,
             enabled: bundle.enabled,
             sourceSpec: bundle.source,
+            patchBinding: bindings.get(bundle.name),
             phase: 'pending',
             target: undefined,
             registry: undefined,
@@ -614,6 +646,41 @@ window.__ModuleLoader__.load({
         return t('rowFailed')
       }
 
+      // 官方插件页在「插件正在运行、卸载不动」时跳过卸载直接覆盖安装（manager-store.ts 的 update 路径）。
+      // 这里照同样的降级：卸载被拒时不再判失败，改为直接安装目标版本。
+      const OVERWRITE_ON_REMOVAL = ['bundle-in-use', 'stop-profile']
+
+      function removalCode(value) {
+        const error = value === undefined || value === null ? undefined : value.error
+        return error !== undefined && typeof error.code === 'string' ? error.code : undefined
+      }
+
+      // 跳过移除，直接把目标版本盖在 profile 依赖上；运行时旧代码继续跑，重启后加载新版本。
+      async function installOverRow(row, index, requestId) {
+        const spec = row.target.spec ?? `${row.name}@${row.target.version}`
+        patchRow(index, { runStep: 'installing' })
+        try {
+          const answer = await ctx.remote.pluginManager.installBundle(spec, {
+            enabled: row.enabled !== false,
+            requestId,
+            expected: { name: row.name, version: row.target.version },
+          })
+          if (answer.ok) {
+            const application = answer.value.application
+            if (application === 'applied') return { name: row.name, from: row.version, to: row.target.version, status: 'updated' }
+            if (application === 'restart-required') {
+              return { name: row.name, from: row.version, to: row.target.version, status: 'restart', note: t('overwriteRunning') }
+            }
+          }
+          return {
+            name: row.name, from: row.version, to: row.target.version, status: 'failed',
+            error: answer.ok ? failureDetail(answer.value) : answer.error.message,
+          }
+        } catch (error) {
+          return { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: messageOf(error) }
+        }
+      }
+
       // 恢复用于「重装」路径：先移除，再安装目标提交；任一步失败就装回旧 spec。
       async function restoreRow(row, index, spec) {
         patchRow(index, { runStep: 'restoring' })
@@ -631,6 +698,8 @@ window.__ModuleLoader__.load({
         const removal = await ctx.remote.pluginManager.removeBundle(row.name)
         if (!removal.ok) return { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: removal.error.message }
         if (removal.value.application === 'cancelled') return { name: row.name, from: row.version, to: row.target.version, status: 'cancelled' }
+        const code = removalCode(removal.value)
+        if (code !== undefined && OVERWRITE_ON_REMOVAL.indexOf(code) >= 0) return await installOverRow(row, index, requestId)
         if (removal.value.application !== 'applied' && removal.value.application !== 'restart-required') {
           return { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: failureDetail(removal.value) }
         }
@@ -700,9 +769,11 @@ window.__ModuleLoader__.load({
                 } else {
                   const value = answer.value
                   const application = value.result.application
+                  const code = value.result.error === undefined ? undefined : value.result.error.code
                   if (application === 'applied') outcome = { name: row.name, from: value.from, to: value.to, status: 'updated' }
                   else if (application === 'restart-required') outcome = { name: row.name, from: value.from, to: value.to, status: 'restart' }
                   else if (application === 'cancelled') outcome = { name: row.name, from: value.from, to: value.to, status: 'cancelled' }
+                  else if (typeof code === 'string' && OVERWRITE_ON_REMOVAL.indexOf(code) >= 0) outcome = await installOverRow(row, index, requestId)
                   else outcome = { name: row.name, from: value.from, to: value.to, status: 'failed', error: failureDetail(value.result) }
                 }
               }
@@ -804,6 +875,14 @@ window.__ModuleLoader__.load({
           ? t('checking')
           : t('checkingProgress')(state.checkProgress.done, state.checkProgress.total)
 
+        function bindingHintOf(row) {
+          const binding = row.patchBinding
+          if (binding === undefined) return undefined
+          return binding.version === row.version
+            ? t('patchBoundSame')(binding.version)
+            : t('patchBoundOther')(binding.version, row.version ?? '—')
+        }
+
         function statusOf(row) {
           if (row.runStatus === 'running') return h('span', { className: 'bulkUpdate-muted' }, t('step' + row.runStep.charAt(0).toUpperCase() + row.runStep.slice(1)))
           if (row.runStatus === 'updated') return h('span', { className: 'bulkUpdate-ok' }, t('rowUpdated'))
@@ -842,7 +921,7 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', onClick: () => controller.backToList() }, t('runAgain')),
               h('button', { type: 'button', className: 'bulkUpdate-button', onClick: () => { location.reload() } }, t('refreshPage'))),
             h('div', { className: 'bulkUpdate-outcomes' }, summary.outcomes.map(item => h('div', { key: item.name },
-              `${item.name} ${item.from ?? ''} → ${item.to ?? ''}${item.error === undefined ? '' : ` · ${item.error}`}`)))),
+              `${item.name} ${item.from ?? ''} → ${item.to ?? ''}${item.error === undefined ? '' : ` · ${item.error}`}${item.note === undefined ? '' : ` · ${item.note}`}`)))),
           h('div', { className: 'bulkUpdate-toolbar' },
             h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', disabled: state.checking || busy || finished, onClick: () => controller.load() },
               state.checking ? checkingLabel() : t('recheck')),
@@ -874,6 +953,7 @@ window.__ModuleLoader__.load({
                 })),
                 h('td', { className: 'bulkUpdate-nameCell' },
                   h('div', { className: 'bulkUpdate-name' }, row.name),
+                  bindingHintOf(row) === undefined ? null : h('div', { className: 'bulkUpdate-warn bulkUpdate-detail' }, bindingHintOf(row)),
                   detailOf(row) === undefined ? null : h('div', { className: 'bulkUpdate-muted bulkUpdate-detail' }, detailOf(row))),
                 h('td', { className: 'bulkUpdate-muted' }, row.version ?? '—'),
                 h('td', null, row.target === undefined ? '—' : row.target.version),

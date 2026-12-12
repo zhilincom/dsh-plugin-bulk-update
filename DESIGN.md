@@ -2,7 +2,7 @@
 
 > 状态：已实现（M0–M6 完成，见 §13；本文档描述的是最终实现的行为）
 > 目标读者：本仓库维护者
-> 结论先行：**做一个纯 Client 插件（Host 半边为空），在 Plugins 页新增「Plugins批量更新」tab，直接复用官方 `remote.pluginManager` 的 `listBundles / listVersions / updateBundle`，以及 `remote.pluginMarket` 的 `listIndexes / search`；registry 包与 git 包都纳入批量，目标版本的选择与更新调用逐字对齐官方两套现有入口。**
+> 结论先行：**做一个 Client 插件，在 Plugins 页新增「Plugins批量更新」tab，直接复用官方 `remote.pluginManager` 的 `listBundles / listVersions / updateBundle`，以及 `remote.pluginMarket` 的 `listIndexes / search`；registry 包与 git 包都纳入批量，目标版本的选择与更新调用逐字对齐官方两套现有入口。Host 半边只提供一个只读 HTTP 路由，用来读官方 Remote 不暴露的「按版本绑定的本地补丁」，供列表提示与默认勾选判断。**
 
 ---
 
@@ -20,6 +20,7 @@ DSH 的插件更新目前只能在 Plugins 页进入每个插件的详情，点�
 4. 展示每个插件来源（registry / git）、当前版本 → 目标版本、更新步骤、成功/失败原因。
 5. 失败时如实说明官方已做的恢复动作（重装旧版本 / 旧 git spec）。
 6. 更新结束停留在汇总页，由用户点「刷新页面」；汇总同时写入 `sessionStorage`，手动刷新后仍可看到「上次批量更新」。
+7. 插件被 profile 的 pnpm 补丁**按具体版本绑定**时（`patchedDependencies` 的键形如 `name@1.2.3`），列表里给出提示，且**不自动勾选**该更新——升级到别的版本会让补丁失效。
 
 ### 1.2 非目标
 
@@ -78,7 +79,7 @@ listBundles()                         → 取 update === 'git' 的包
 
 ## 2. 与官方的行为一致性
 
-「一致」落在四个层面：**候选对象一致、版本选择一致、更新调用一致、恢复语义一致**。客户端不重复实现 Host 已经做的校验。
+「一致」落在四个层面：**候选对象一致、版本选择一致、更新调用一致、恢复语义一致**。客户端不重复实现 Host 已经做的校验。另有一条降级规则与官方 `update` action 对齐：**卸载被拒（插件正在运行）时跳过卸载、直接覆盖安装，等重启生效**。
 
 | 环节 | 官方 registry 更新 | 官方 git 更新 | 本插件 |
 | --- | --- | --- | --- |
@@ -86,6 +87,7 @@ listBundles()                         → 取 update === 'git' 的包
 | 版本检查 | `pluginManager.listVersions(name, {})`，Host 用 pnpm 查 registry 并过滤出比已装版本新的版本 | `pluginMarket.search(url, { sort: { kind: 'index' }, offset, limit: 100 })` 分页拉取，按 `name` 建表；`update` / `compatibility` / `defaultVersion` 都是 Host 在响应里算好的 | 分别相同的数据源；registry 的 `{}` 让 Host 自己定位 registry |
 | 目标版本 | `list.status === 'listed'` 时，取 `versions.find(v => v.bundle && v.incompatible === undefined && v.deprecated === undefined && !v.prerelease)` | `updateTarget(entry)`：`presentedVersion(entry)` 可更新则用它，否则 `versions.find(v => v.update && installable(v.compatibility) && !prerelease(v.version))` | 两个纯函数逐字复制（它们本来就跑在客户端） |
 | 更新调用 | `randomUUID()` 作 requestId；`updateBundle(name, to, { registry: list.registry, requestId })` | `updateBundle(name, to, { spec: version.install.spec, requestId })` | 完全相同；registry 必须回传 `listVersions` 返回的那个 |
+| 卸载被拒（插件正在运行） | `manager-store.ts:838-857` 的 `update` action：先 `removeBundle`，返回 `stop-profile` 时**忽略失败**、直接进入覆盖安装；安装后可能是 `restart-required` | `updateBundle` 返回失败且 `result.error.code` 为 `bundle-in-use` / `stop-profile` 时，跳过移除直接 `installBundle(spec, { enabled })` 覆盖安装，结果记 `restart-required` 并注明「跳过移除」 | 目标一致（卸载不成就覆盖安装、重启生效），路径不同：官方走安装向导，本插件走批量降级 |
 | 版本单调性 | Host 在 `updateBundle` 内校验 `semver.gt(version, from)`，旧版本直接拒绝 | 同上 | 客户端不预判，交给 Host |
 | 失败恢复 | Host：移除 → 安装失败/取消 → 用 `${name}@${from}` 重装旧版本，返回 `restore` | Host：用旧 `target.source` 重装，返回 `restore` | 客户端只展示失败信息，不自行重装 |
 | 进度 | Host 发 `plugin-manager/update-state` 事件，payload 带 requestId 与 step | 同一事件、同一 requestId 机制 | 订阅同一事件，按自己的 requestId 过滤，显示当前步骤 |
@@ -120,11 +122,14 @@ function prerelease(version) {
 
 ## 3. 架构
 
-### 3.1 为什么是纯 Client 插件
+### 3.1 为什么几乎全是 Client 插件
 
-- 官方已经把需要的一切暴露为 Remote：`listBundles`、`listVersions`、`updateBundle`、`listIndexes`、`search`，且 `updateBundle` 自己完成检查、移除、安装、恢复。
-- Host 侧新增服务需要 `@Remote` / typert 代码生成，第三方插件没有这条链路；现有 Remote 是全局挂载的，任何 Client 插件都能通过 `ctx.remote.pluginManager` / `ctx.remote.pluginMarket` 调用（官方市场 UI 本身就是这么用的）。
-- 零 Host 逻辑意味着零 profile 写操作、零并发风险引入点，升级路径也最简单。
+- 官方已经把更新需要的一切暴露为 Remote：`listBundles`、`listVersions`、`updateBundle`、`listIndexes`、`search`，且 `updateBundle` 自己完成检查、移除、安装、恢复。
+- Host 侧新增**服务方法**需要 `@Remote` / typert 代码生成，第三方插件没有这条链路；现有 Remote 是全局挂载的，任何 Client 插件都能通过 `ctx.remote.pluginManager` / `ctx.remote.pluginMarket` 调用（官方市场 UI 本身就是这么用的）。
+- 唯一的例外是「按版本绑定的本地补丁」：它写在 profile 的 `pnpm-workspace.yaml`（旧格式是 `package.json` 的 `pnpm.patchedDependencies`），官方 Remote 不暴露，Client 也读不到本地文件。因此 Host 半边用 **`ctx.get('webServer')` 注册一条只读 HTTP 路由**（`/api/dsh-plugin-bulk-update/patch-bindings`），Client 用同源 `fetch` 读取。这条路不新增 Remote 服务、不写 profile、不调 pnpm。
+   - 鉴权沿用 DSH 的 `connection.requestRejection({ headers })`，拿不到该服务时退回 `dsh-auth-*` cookie 判定；不通过返回 401/403。
+   - profile 目录取自 `ctx.get('profileContext').dir`，取不到时退回 `DSH_PROFILE_DIR`，两者都没有时返回空列表。
+   - `webServer` 缺失（例如非 Web 的运行形态）时 Host 行不激活，Client 的 `fetch` 失败并降级为空表——功能不出现，也不报错。
 
 ### 3.2 运行结构
 
@@ -132,7 +137,7 @@ function prerelease(version) {
 插件 bundle
 ├── package.json          # name / type: module / exports / dsh.bundle.patch / dsh.client
 ├── cordis.patch.yml      # insert 自身到 Host 半边
-├── index.js              # Host 半边：export function apply() {}
+├── index.js              # Host 半边：只读 HTTP 路由（补丁绑定）+ 解析函数（可单测）
 └── client.js             # Client 半边：手写浏览器产物（window.__ModuleLoader__.load），zh/en 字典内联
 ```
 
@@ -186,6 +191,8 @@ interface Row {
   target: { version: string; spec?: string } | undefined
   registry: Registry | undefined     // registry 行：传给 updateBundle
   source: string | undefined         // 展示用：'npm' 或 'Git · 索引名'
+  patchBinding: { name: string; version: string; patch: string } | undefined
+                                     // profile 按版本绑定的 pnpm 补丁；存在时不自动勾选
   detail: string | undefined         // refused / error 的说明（如「需要插件索引」）
   updated: string | number | undefined  // 当前已装版本的发布时间（ISO 或 Unix 秒）
   runStatus: 'running' | 'updated' | 'restart' | 'cancelled' | 'failed' | undefined
@@ -287,6 +294,7 @@ interface BulkState {
 1. `ctx.remote.pluginManager.registries()` 取 registry（失败或为空则用 `https://registry.npmjs.org/`），用于「最后更新时间」查询。
 2. `ctx.remote.pluginManager.listBundles()`；失败 → 顶部错误条 + 重新检查。
 3. 过滤 `installed && availability === 'profile' && update !== undefined`；**不排序、不把本插件置末位**（本插件 link 安装时没有 `update`，自然不出现）。
+   - 同时并发读取 profile 的补丁绑定（Host 只读路由，见 §3.1），按包名挂到每行 `patchBinding`；请求失败、401/404 或 Host 半边未激活时全部为空，只少一条提示，不阻塞检查。
 4. **registry 路**：对每个 `update === 'registry'` 的包并发调用 `listVersions(name, {})`，最多 **10 路并发**（常量 `CHECK_CONCURRENCY`）。UI 显示「检查中 done/total」。
    - `listed` → 用官方 `updateTarget` 规则选目标；
    - `refused` → `phase: 'refused'`，`detail` 取 `list.value.reason`；
@@ -303,7 +311,7 @@ interface BulkState {
    - 未命中 → `phase: 'refused'`，`detail` 为「需要插件索引」（**不区分**「未配置索引」与「索引里没有此包」）；
    - 「最后更新时间」取命中条目中 `versions[].version === 当前已装版本` 的 `publishTimestamp`（市场索引里是 Unix 秒，转本地日期）；索引没列出当前版本时显示 `—`。
 7. `deprecated` / `prerelease` / `incompatible` 的版本不作为目标；`installable` 接受 `exempted`（与官方一致）。
-8. 勾选策略：所有 `phase === 'update'` 的行默认选中。
+8. 勾选策略：`phase === 'update'` 且 `patchBinding === undefined` 的行默认选中；有版本绑定补丁的行**不自动勾选**（用户可手动勾选，见 §5.2）。
 
 **索引读取失败**：`listIndexes()` 本身失败 → git 行 `phase: 'error'`，`detail` 为错误消息；registry 行照常检查。
 
@@ -363,6 +371,8 @@ run.current = undefined
 | `listIndexes` 失败 | git 行统一 `phase: 'error'`，`detail` 显示错误消息；registry 行照常 |
 | 某个索引 `search` 失败 | 记录失败；若最终没有任何条目且存在失败则整体抛错（git 行 error），否则该索引静默缺席 |
 | 无市场索引 / 索引无此包 | git 行 `phase: 'refused'`，`detail` 为「需要插件索引」，不参与默认勾选 |
+| 补丁绑定路由失败 / 未注册 | 该次检查不显示补丁提示；默认勾选退化为「所有可更新行都选」，不影响检查与更新 |
+| 补丁绑定版本与已装版本不一致 | 仍提示（「与已装 X 不符」）且不自动勾选：补丁早已与包脱节，升级前应先重做补丁 |
 | `updateBundle` RPC 失败 | 行 `runStatus: 'failed'`，显示 `answer.error.message`；不认为版本已变 |
 | `ChangeResult.application === 'failed'` | 标失败并显示 `failureDetail`（Host 的 `restore` 动作不单独展示，失败详情来自 error / output） |
 | `failedAt === 'spec-host'` / origin 不匹配 | 当前实现不做专用中文文案，按普通失败展示 `error.message` / 输出行（见 §14） |
@@ -430,6 +440,7 @@ run.current = undefined
 3. 混合多包更新：串行执行，顺序可见；中途失败不影响后续；汇总正确；registry 与 git 交错时无状态串味。
 4. 失败恢复（registry）：选一个可更新包，在更新过程中使 registry 不可达（或选一个已知会失败的版本场景），确认显示失败并保留旧版本。
 5. 失败恢复（git）：构造一个错误 origin 的 spec（或让索引指向不匹配的仓库），确认包未动、错误文案来自 Host。
+6. 卸载被拒降级：对正在运行的插件执行批量更新（桌面 profile 里基本都是运行中），确认不再报 `bundle-in-use`，而是跳过移除、覆盖安装，并显示「已更新，需重启」与「跳过移除」说明。
 6. 取消：运行 3 个包时取消，第 1 个完成、其余被标「已取消」。
 7. 切 tab：运行中切到 Installed 再切回，进度与结果仍在。
 8. 刷新页面：更新完成后数据正确；批次记录清空属预期。
@@ -454,6 +465,7 @@ run.current = undefined
 | M4 | 批量 + 取消 + 汇总 | 混合多包串行、失败继续、取消、切 tab 恢复、结束后停留（不自动刷新） |
 | M5 | UI/locale 打磨 | 与宿主视觉一致；文案完整（zh/en）；无 primitives 依赖 |
 | M6 | 安装、验证、文档 | 通过 §10 全部检查；README 记录用法与限制 |
+| M7 | 版本绑定补丁 | Host 只读路由读 `patchedDependencies`；有绑定的行在列表提示且不自动勾选；解析函数有单测 |
 
 ---
 
@@ -463,7 +475,7 @@ run.current = undefined
 | --- | --- |
 | tab 名称 | 「Plugins批量更新」 |
 | 包名 | `@zhilincom/dsh-plugin-bulk-update`（上架用；本地目录安装不受影响） |
-| 默认勾选 | 所有 `phase === 'update'` 的行默认勾选 |
+| 默认勾选 | `phase === 'update'` 且没有版本绑定补丁的行默认勾选；有绑定的行不勾选（M7） |
 | 开始前确认 | 需要，弹窗列出将更新的包与版本变化（§5.3） |
 | git 更新 | **纳入批量**，目标版本与 `spec` 来自市场索引，规则复制官方 `updateTarget`（§1.3） |
 | git 条目获取 | 只用 `search` 分页拉全量建 `name → entry` 表（`entry` 不是 Remote，客户端不可调用）；每索引最多 10 页，带 `fetchedAt` 续页；不做文档变化重拉 |
@@ -474,7 +486,7 @@ run.current = undefined
 
 ---
 
-## 13. 实现状态（M0–M6）
+## 13. 实现状态（M0–M8）
 
 | 阶段 | 状态 | 说明 |
 | --- | --- | --- |
@@ -485,6 +497,8 @@ run.current = undefined
 | M4 | 完成 | 串行批量、失败继续、运行中「取消」按钮（跳过尚未开始的包）、汇总与「返回列表」/「刷新页面」 |
 | M5 | 完成 | 只依赖 `react`；使用 `--dsw-alias-*` 主题 token 与 `--dsw-radius-*`；中英文案；无 Harness Client 包依赖 |
 | M6 | 完成 | 通过 §10 的安装/功能验证；README 记录用法、一致性与限制 |
+| M7 | 完成（只读验证） | Host 半边读 `pnpm-workspace.yaml` / `package.json` 的 `patchedDependencies` 并注册只读路由；Client 取绑定、列表提示、不自动勾选；解析函数在真实 profile 与 8 个单测中验证；路由与页面渲染未在运行中的实例里冒烟 |
+| M8 | 完成（静态验证） | 卸载被拒（`bundle-in-use` / `stop-profile`）时降级为覆盖安装；`node --check` 与 14 个测试通过；未在运行中的实例上做端到端验证 |
 
 ### 实现与设计的差异
 
@@ -494,6 +508,8 @@ run.current = undefined
 - **来源标签**：索引 `title` 是 `{ zh, en }` 对象，按当前语言取值后再显示，避免 `[object Object]`。
 - **最后更新时间**：官方 Host 不提供「当前已装版本发布时间」，按确认需求实现为检查阶段直连 registry 读取 `time[version]`（仅展示，不参与更新判定，失败显示 `—`）；git 包取索引条目的 `publishTimestamp`。
 - **调试残留**：开发期用于定位语法错误的临时脚本与本地索引服务均已删除；隔离实例与本地测试 profile 仅用于验证，不影响日常使用的 profile。
+- **版本绑定补丁（M7）**：需求是「有绑定具体版本的 patch 时提示且不自动勾选」。数据只能从 profile 文件读（官方 Remote 不暴露），因此 Host 半边增加了 `webServer` 只读路由，而不是新增 Remote 服务（第三方没有 typert 生成链路）。识别规则只认 `patchedDependencies` 的**键里带具体版本**（`name@1.2.3`）；`name`（不带版本）与范围/标签形式不算绑定。补丁是否仍然适用于目标版本不做判断，只提示「升级后补丁会失效」。
+- **卸载被拒降级（M8）**：2026-12-12 的全量批量更新在 12 个正在运行的插件上全部失败（`operations.jsonl` 记录 `errorCode=bundle-in-use`，且第一轮 `changed=true`、第二轮 `changed=false`）。根因是 `updateBundle` 在有 HMR 时把「卸载成功」当硬前提，而运行中的 bundle 热卸载被 `ResolutionRestartRequired` 拒绝、停止动作随后被回滚；官方 `update` action 对此的处置是忽略 `stop-profile` 直接覆盖安装。实现照此加了降级：识别 `bundle-in-use` / `stop-profile` 后改为 `installBundle` 覆盖安装，结果展示「已更新，需重启」并注明跳过移除。
 
 ---
 
