@@ -57,10 +57,9 @@ test('README documents the profile-scoped GitHub install commands', async () => 
   )
 })
 
-test('client falls back to an overwrite install when removal is refused', async () => {
+test('client restores the enabled state when an update fails', async () => {
   const source = await read('client.js')
-  assert.ok(source.includes("'bundle-in-use'"), 'client must recognise the in-use removal error')
-  assert.ok(source.includes("'stop-profile'"), 'client must recognise the restart-only removal error')
-  assert.ok(source.includes('installBundle('), 'client must fall back to installBundle over the running plugin')
+  assert.ok(source.includes('setBundleEnabled('), 'client must restore an enabled bundle after a failed update')
+  assert.ok(source.includes('restoreEnabled'), 'client must route failures through the enabled-state restore')
 })
 

@@ -51,7 +51,7 @@ dsh plugin --profile web add github:zhilincom/dsh-plugin-bulk-update
 | 版本列表 | `pluginManager.listVersions(name, {})` | `pluginMarket.listIndexes()` + 每个索引 `search(url, { sort: { kind: 'index' }, offset, limit: 100 })` 分页，按包名建表；索引未收录且来源是 `github.com` 时，请求 `api.github.com/repos/{owner}/{repo}/commits?per_page=1` 取默认分支最新提交，再读该提交的 `package.json` 版本 |
 | 目标版本 | 复制官方 `updateTarget`：最新、非 deprecated、非 prerelease、`bundle === true` 且 `incompatible === undefined` | 有索引条目时复制官方 `updateTarget`（`update === true`、兼容、优先 `defaultVersion`）；GitHub 兜底时取新提交的 `package.json` 版本 |
 | 调用 | `updateBundle(name, version, { registry, requestId })` | 索引条目：`updateBundle(name, version, { spec, requestId })`；GitHub 兜底且版本号变大：同样走 `updateBundle`；仅提交变化：`removeBundle` + `installBundle(spec, { expected })`，失败时装回旧 spec |
-| 卸载被拒 | 插件运行中时 `updateBundle` 的移除步骤可能以 `bundle-in-use` 失败 | 同左，但失败后**降级**：跳过移除，直接 `installBundle(spec, { enabled })` 覆盖安装，结果显示「已更新，需重启」并注明「跳过移除」 |
+| 更新失败回滚 | 插件运行中时 `updateBundle` 的移除步骤可能以 `bundle-in-use` 失败，Host 已把插件移出启用列表 | 同左，但失败后**回滚**：调 `setBundleEnabled(name, true)` 把启用状态写回去，失败说明里标注「已恢复启用」或「恢复启用失败」；不为更新绕过卸载 |
 | 进度 | 订阅 `plugin-manager/update-state`，按 `requestId` 显示 checking / removing / installing / restoring | 同左 |
 | 失败恢复 | Host 在安装失败或取消后自动重装旧版本（npm 用 `name@旧版本`，git 用旧 spec） | 同左 |
 | 最后更新 | 展示用：检查阶段从 `pluginManager.registries()` 取 registry，直接请求 packument 的 `time[当前版本]`（8 秒超时，失败显示 `—`，不影响更新判定） | 展示用：索引条目取当前版本的 `publishTimestamp`；GitHub 兜底取最新提交时间 |
@@ -74,13 +74,13 @@ profile 用 pnpm 的 `patchedDependencies` 给某个包打本地补丁时，补�
 ## 已知限制与行为
 
 - **Git 包**：已装版本必须是 pinned commit（40 位 hex），否则 `pluginManager.listBundles()` 不会给出 `update: 'git'`（官方 UI 也只对这类包开放更新）。检查顺序是先查已配置的插件索引；索引没有同名条目且来源是 `github.com` 时，直接请求 `https://api.github.com/repos/{owner}/{repo}/commits?per_page=1` 取默认分支最新提交，再读该提交的 `package.json` 版本。
-- **GitHub 兜底的三条路径**：新版本号更大 → 走官方 `updateBundle`（有 Host 的失败回滚）；提交变了但版本号没变 → 走 `removeBundle` + `installBundle` 重装，失败时自动装回旧 spec；版本号更小（例如 force-push 回退）也按重装处理。重装依赖 HMR；`removeBundle` 被拒时（没有 HMR 返回 `stop-profile`，运行中返回 `bundle-in-use`）不再判失败，而是跳过移除、直接覆盖安装。
+- **GitHub 兜底的三条路径**：新版本号更大 → 走官方 `updateBundle`（有 Host 的失败回滚）；提交变了但版本号没变 → 走 `removeBundle` + `installBundle` 重装，失败时自动装回旧 spec；版本号更小（例如 force-push 回退）也按重装处理。重装依赖 HMR；`removeBundle` 被拒时（没有 HMR 返回 `stop-profile`，运行中返回 `bundle-in-use`）判失败，并把 Host 提前移出的启用状态写回去，避免插件因一次失败从磁盘上消失。
 - **GitHub 兜底的限制**：只支持 `github.com`（GitLab/Bitbucket 仍需索引条目）；`api.github.com` 未认证限流为每小时 60 次（按 IP），失败时该行显示检查失败原因；需要浏览器能访问 `api.github.com` 与 `raw.githubusercontent.com`。
 - **多个索引**：同一个包出现在多个索引时，按插件设置中的索引顺序取**首个命中**，并在来源列显示该索引标题。
 - **检查阶段**：registry 包以 10 路并发调用 `listVersions`（官方 `checkAllVersions` 是串行，这里只为提速改成并发，单包判定规则不变），Git 包的各索引并发拉取条目；工具条显示「检查中 done/total」。每个索引最多翻 10 页（每页 100 条），超过上限的部分不会继续拉取（GitHub 兜底不受此限制）。
 - **最后更新时间**：显示**当前已安装版本**在 registry 的发布时间（本地时区 `YYYY-MM-DD`）。官方 Host 的 `listVersions` 只返回比已装版本新的版本，拿不到当前版本时间，因此检查阶段额外直连 registry 读取 packument 的 `time` 字段；网络不可用或包从未发布过该版本时显示 `—`。该请求只用于展示，不参与更新判定，也不会向上游暴露除包名外的任何信息。Git 包取市场索引中同名条目当前版本的 `publishTimestamp`；GitHub 兜底取最新提交时间。
 - **失败原因**：Host 的 `ChangeResult.error` 可能为空（例如 pnpm 已装版本与期望版本不符），插件会从 `packageResult.output` 中提取 `dsh: ... rejected ...` 行作为失败原因。
-- **卸载被拒时的降级**：插件正在运行、Host 判定「必须重启才能卸载」时，`updateBundle` 会在移除步骤失败（`bundle-in-use` / `stop-profile`）。此时不把整批更新判失败，而是照官方插件页「更新」按钮的做法：跳过移除、直接安装目标版本（覆盖 profile 依赖），结果显示「已更新，需重启」并注明「跳过移除」。覆盖安装本身失败时如实报错，不会静默跳过。
+- **更新失败后的回滚**：Host 的移除步骤会先把插件从 `dsh.profile.bundles` 里移除，再尝试热卸载；卸载被拒（`bundle-in-use` / `stop-profile`）时 Host 只回滚了卸载、没有回滚启用列表。本插件在失败后调用 `setBundleEnabled(name, true)` 把启用状态写回（原本停用的插件不动），失败说明里标注「已恢复启用」或「恢复启用失败」。这条只能保住插件不被停用，不能让它就地更新成功——这类插件需要命令行覆盖安装，或停用后重启再更新。
 - **取消**：只跳过尚未开始的包；正在执行的包由 Host 完成（成功或失败后自动恢复旧版本）。
 - 更新完成后是否需要**重启 Harness** 取决于包本身（`application: 'restart-required'` 时汇总会提示）。
 

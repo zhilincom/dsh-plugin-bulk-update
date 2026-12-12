@@ -79,7 +79,7 @@ listBundles()                         → 取 update === 'git' 的包
 
 ## 2. 与官方的行为一致性
 
-「一致」落在四个层面：**候选对象一致、版本选择一致、更新调用一致、恢复语义一致**。客户端不重复实现 Host 已经做的校验。另有一条降级规则与官方 `update` action 对齐：**卸载被拒（插件正在运行）时跳过卸载、直接覆盖安装，等重启生效**。
+「一致」落在四个层面：**候选对象一致、版本选择一致、更新调用一致、恢复语义一致**。客户端不重复实现 Host 已经做的校验。另有一条失败回滚规则：**卸载被拒（插件正在运行）时，把 Host 提前移出的启用状态写回去，避免插件因一次失败从磁盘上消失**。
 
 | 环节 | 官方 registry 更新 | 官方 git 更新 | 本插件 |
 | --- | --- | --- | --- |
@@ -87,7 +87,7 @@ listBundles()                         → 取 update === 'git' 的包
 | 版本检查 | `pluginManager.listVersions(name, {})`，Host 用 pnpm 查 registry 并过滤出比已装版本新的版本 | `pluginMarket.search(url, { sort: { kind: 'index' }, offset, limit: 100 })` 分页拉取，按 `name` 建表；`update` / `compatibility` / `defaultVersion` 都是 Host 在响应里算好的 | 分别相同的数据源；registry 的 `{}` 让 Host 自己定位 registry |
 | 目标版本 | `list.status === 'listed'` 时，取 `versions.find(v => v.bundle && v.incompatible === undefined && v.deprecated === undefined && !v.prerelease)` | `updateTarget(entry)`：`presentedVersion(entry)` 可更新则用它，否则 `versions.find(v => v.update && installable(v.compatibility) && !prerelease(v.version))` | 两个纯函数逐字复制（它们本来就跑在客户端） |
 | 更新调用 | `randomUUID()` 作 requestId；`updateBundle(name, to, { registry: list.registry, requestId })` | `updateBundle(name, to, { spec: version.install.spec, requestId })` | 完全相同；registry 必须回传 `listVersions` 返回的那个 |
-| 卸载被拒（插件正在运行） | `manager-store.ts:838-857` 的 `update` action：先 `removeBundle`，返回 `stop-profile` 时**忽略失败**、直接进入覆盖安装；安装后可能是 `restart-required` | `updateBundle` 返回失败且 `result.error.code` 为 `bundle-in-use` / `stop-profile` 时，跳过移除直接 `installBundle(spec, { enabled })` 覆盖安装，结果记 `restart-required` 并注明「跳过移除」 | 目标一致（卸载不成就覆盖安装、重启生效），路径不同：官方走安装向导，本插件走批量降级 |
+| 更新失败回滚（插件正在运行） | 官方 `update` action 在 `stop-profile` 时忽略失败、进入覆盖安装；但只要有 HMR，`installBundle` 对已装包一律返回 `already-installed`（`index.ts:981-985`），覆盖安装同样走不通 | 失败后调 `setBundleEnabled(name, true)` 回滚启用状态（原本停用的不动），失败说明标注「已恢复启用」/「恢复启用失败」 | 官方在有 HMR 的 profile 上也救不回；本插件选择「至少保住插件不被停用」 |
 | 版本单调性 | Host 在 `updateBundle` 内校验 `semver.gt(version, from)`，旧版本直接拒绝 | 同上 | 客户端不预判，交给 Host |
 | 失败恢复 | Host：移除 → 安装失败/取消 → 用 `${name}@${from}` 重装旧版本，返回 `restore` | Host：用旧 `target.source` 重装，返回 `restore` | 客户端只展示失败信息，不自行重装 |
 | 进度 | Host 发 `plugin-manager/update-state` 事件，payload 带 requestId 与 step | 同一事件、同一 requestId 机制 | 订阅同一事件，按自己的 requestId 过滤，显示当前步骤 |
@@ -440,7 +440,7 @@ run.current = undefined
 3. 混合多包更新：串行执行，顺序可见；中途失败不影响后续；汇总正确；registry 与 git 交错时无状态串味。
 4. 失败恢复（registry）：选一个可更新包，在更新过程中使 registry 不可达（或选一个已知会失败的版本场景），确认显示失败并保留旧版本。
 5. 失败恢复（git）：构造一个错误 origin 的 spec（或让索引指向不匹配的仓库），确认包未动、错误文案来自 Host。
-6. 卸载被拒降级：对正在运行的插件执行批量更新（桌面 profile 里基本都是运行中），确认不再报 `bundle-in-use`，而是跳过移除、覆盖安装，并显示「已更新，需重启」与「跳过移除」说明。
+6. 失败回滚：对正在运行的插件执行批量更新（桌面 profile 里基本都是运行中），确认失败项在汇总里标注「已恢复启用」，且 `dsh.profile.bundles` 里这些插件仍在。
 6. 取消：运行 3 个包时取消，第 1 个完成、其余被标「已取消」。
 7. 切 tab：运行中切到 Installed 再切回，进度与结果仍在。
 8. 刷新页面：更新完成后数据正确；批次记录清空属预期。
@@ -498,7 +498,7 @@ run.current = undefined
 | M5 | 完成 | 只依赖 `react`；使用 `--dsw-alias-*` 主题 token 与 `--dsw-radius-*`；中英文案；无 Harness Client 包依赖 |
 | M6 | 完成 | 通过 §10 的安装/功能验证；README 记录用法、一致性与限制 |
 | M7 | 完成（只读验证） | Host 半边读 `pnpm-workspace.yaml` / `package.json` 的 `patchedDependencies` 并注册只读路由；Client 取绑定、列表提示、不自动勾选；解析函数在真实 profile 与 8 个单测中验证；路由与页面渲染未在运行中的实例里冒烟 |
-| M8 | 完成（静态验证） | 卸载被拒（`bundle-in-use` / `stop-profile`）时降级为覆盖安装；`node --check` 与 14 个测试通过；未在运行中的实例上做端到端验证 |
+| M8 | 完成（静态验证） | 更新失败（`bundle-in-use` / `stop-profile`）时回滚启用状态（`setBundleEnabled`）；`node --check` 与 14 个测试通过；未在运行中的实例上做端到端验证（先验证过「覆盖安装降级」不成立后才改为本方案） |
 
 ### 实现与设计的差异
 
@@ -509,7 +509,7 @@ run.current = undefined
 - **最后更新时间**：官方 Host 不提供「当前已装版本发布时间」，按确认需求实现为检查阶段直连 registry 读取 `time[version]`（仅展示，不参与更新判定，失败显示 `—`）；git 包取索引条目的 `publishTimestamp`。
 - **调试残留**：开发期用于定位语法错误的临时脚本与本地索引服务均已删除；隔离实例与本地测试 profile 仅用于验证，不影响日常使用的 profile。
 - **版本绑定补丁（M7）**：需求是「有绑定具体版本的 patch 时提示且不自动勾选」。数据只能从 profile 文件读（官方 Remote 不暴露），因此 Host 半边增加了 `webServer` 只读路由，而不是新增 Remote 服务（第三方没有 typert 生成链路）。识别规则只认 `patchedDependencies` 的**键里带具体版本**（`name@1.2.3`）；`name`（不带版本）与范围/标签形式不算绑定。补丁是否仍然适用于目标版本不做判断，只提示「升级后补丁会失效」。
-- **卸载被拒降级（M8）**：2026-12-12 的全量批量更新在 12 个正在运行的插件上全部失败（`operations.jsonl` 记录 `errorCode=bundle-in-use`，且第一轮 `changed=true`、第二轮 `changed=false`）。根因是 `updateBundle` 在有 HMR 时把「卸载成功」当硬前提，而运行中的 bundle 热卸载被 `ResolutionRestartRequired` 拒绝、停止动作随后被回滚；官方 `update` action 对此的处置是忽略 `stop-profile` 直接覆盖安装。实现照此加了降级：识别 `bundle-in-use` / `stop-profile` 后改为 `installBundle` 覆盖安装，结果展示「已更新，需重启」并注明跳过移除。
+- **更新失败回滚（M8，替代「降级覆盖安装」）**：2026-12-12 的全量批量更新在 12 个正在运行的插件上全部失败（`operations.jsonl` 记录 `errorCode=bundle-in-use`，且第一轮 `changed=true`、第二轮 `changed=false`）。根因是 `updateBundle` 在有 HMR 时把「卸载成功」当硬前提，而运行中的 bundle 热卸载被 `ResolutionRestartRequired` 拒绝、停止动作随后被回滚；同时 Host 已把插件从 `dsh.profile.bundles` 移除。曾照官方 `update` action 尝试「跳过移除直接 `installBundle`」，但 2026-12-12 实测被 Host 拒绝（`already-installed`，`index.ts:981-985` 对所有有 HMR 的 profile 生效），故改为**失败后回滚启用状态**：调 `setBundleEnabled(name, true)`，失败说明标注「已恢复启用」或「恢复启用失败」。
 
 ---
 

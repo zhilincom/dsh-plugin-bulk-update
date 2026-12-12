@@ -48,7 +48,8 @@ window.__ModuleLoader__.load({
         patchBoundSame: (version) => `本地补丁绑定 ${version}，升级后补丁会失效（未自动勾选）`,
         patchBoundOther: (patchVersion, installed) => `本地补丁绑定 ${patchVersion}，与已装 ${installed} 不符（未自动勾选）`,
         gitCheckFailed: 'GitHub 检查失败：',
-        overwriteRunning: '插件正在运行，跳过移除直接覆盖安装（重启后生效）',
+        restoreEnabledDone: '（已恢复启用）',
+        restoreEnabledFailed: (reason) => `（恢复启用失败：${reason}）`,
         confirmTitle: (n) => `更新 ${n} 个插件`,
         confirmBody: '将按上表顺序逐个更新。每个插件都会走与插件页相同的检查、移除、安装步骤；某一个失败不会影响后面的插件。',
         confirmStart: '开始更新',
@@ -58,6 +59,7 @@ window.__ModuleLoader__.load({
         stepRemoving: '移除中…',
         stepInstalling: '安装中…',
         stepRestoring: '恢复旧版本…',
+        stepRestoringEnabled: '恢复启用状态…',
         rowUpdated: '已更新',
         rowRestart: '已更新，需重启',
         rowFailed: '更新失败',
@@ -107,7 +109,8 @@ window.__ModuleLoader__.load({
         patchBoundSame: (version) => `Local patch pinned to ${version}; it stops applying after an upgrade (not auto-selected)`,
         patchBoundOther: (patchVersion, installed) => `Local patch pinned to ${patchVersion}, but ${installed} is installed (not auto-selected)`,
         gitCheckFailed: 'GitHub check failed: ',
-        overwriteRunning: 'Plugin is running; removal skipped and installed over it (takes effect after restart)',
+        restoreEnabledDone: '(enabled state restored)',
+        restoreEnabledFailed: (reason) => `(failed to restore enabled state: ${reason})`,
         confirmTitle: (n) => `Update ${n} plugin${n === 1 ? '' : 's'}`,
         confirmBody: 'Plugins are updated one after another. Each one runs the same check, remove and install steps as the single update on the Plugins page; one failure does not stop the rest.',
         confirmStart: 'Start update',
@@ -117,6 +120,7 @@ window.__ModuleLoader__.load({
         stepRemoving: 'Removing…',
         stepInstalling: 'Installing…',
         stepRestoring: 'Restoring previous version…',
+        stepRestoringEnabled: 'Restoring enabled state…',
         rowUpdated: 'Updated',
         rowRestart: 'Updated, restart needed',
         rowFailed: 'Update failed',
@@ -646,39 +650,26 @@ window.__ModuleLoader__.load({
         return t('rowFailed')
       }
 
-      // 官方插件页在「插件正在运行、卸载不动」时跳过卸载直接覆盖安装（manager-store.ts 的 update 路径）。
-      // 这里照同样的降级：卸载被拒时不再判失败，改为直接安装目标版本。
-      const OVERWRITE_ON_REMOVAL = ['bundle-in-use', 'stop-profile']
-
-      function removalCode(value) {
-        const error = value === undefined || value === null ? undefined : value.error
-        return error !== undefined && typeof error.code === 'string' ? error.code : undefined
+      // 移除阶段只要 Host 已写回 profile（remove 的 changed=true），失败后一旦重启，插件就会从启用列表里消失。
+      // 官方的「跳过移除直接覆盖安装」在有 HMR 的 profile 上不成立：只要 dependencies 里还有这个包名，
+      // installBundle 就返回 already-installed（index.ts:981-985，2026-12-12 实测验证），所以失败后只能回滚启用状态。
+      async function restoreEnabled(row, index) {
+        if (row.enabled === false) return undefined
+        patchRow(index, { runStep: 'restoringEnabled' })
+        try {
+          const answer = await ctx.remote.pluginManager.setBundleEnabled(row.name, true)
+          if (!answer.ok) return answer.error.message
+          const application = answer.value.application
+          if (application === 'failed') return failureDetail(answer.value)
+          return undefined
+        } catch (error) {
+          return messageOf(error)
+        }
       }
 
-      // 跳过移除，直接把目标版本盖在 profile 依赖上；运行时旧代码继续跑，重启后加载新版本。
-      async function installOverRow(row, index, requestId) {
-        const spec = row.target.spec ?? `${row.name}@${row.target.version}`
-        patchRow(index, { runStep: 'installing' })
-        try {
-          const answer = await ctx.remote.pluginManager.installBundle(spec, {
-            enabled: row.enabled !== false,
-            requestId,
-            expected: { name: row.name, version: row.target.version },
-          })
-          if (answer.ok) {
-            const application = answer.value.application
-            if (application === 'applied') return { name: row.name, from: row.version, to: row.target.version, status: 'updated' }
-            if (application === 'restart-required') {
-              return { name: row.name, from: row.version, to: row.target.version, status: 'restart', note: t('overwriteRunning') }
-            }
-          }
-          return {
-            name: row.name, from: row.version, to: row.target.version, status: 'failed',
-            error: answer.ok ? failureDetail(answer.value) : answer.error.message,
-          }
-        } catch (error) {
-          return { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: messageOf(error) }
-        }
+      // 失败结果后面附上「启用状态是否已恢复」，让汇总页能看出插件不会因为这次失败而消失。
+      function restoreHint(error) {
+        return error === undefined ? t('restoreEnabledDone') : t('restoreEnabledFailed')(error)
       }
 
       // 恢复用于「重装」路径：先移除，再安装目标提交；任一步失败就装回旧 spec。
@@ -696,12 +687,14 @@ window.__ModuleLoader__.load({
         const previous = row.sourceSpec
         patchRow(index, { runStep: 'removing' })
         const removal = await ctx.remote.pluginManager.removeBundle(row.name)
-        if (!removal.ok) return { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: removal.error.message }
+        if (!removal.ok) {
+          const restoreError = await restoreEnabled(row, index)
+          return { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: removal.error.message + restoreHint(restoreError) }
+        }
         if (removal.value.application === 'cancelled') return { name: row.name, from: row.version, to: row.target.version, status: 'cancelled' }
-        const code = removalCode(removal.value)
-        if (code !== undefined && OVERWRITE_ON_REMOVAL.indexOf(code) >= 0) return await installOverRow(row, index, requestId)
         if (removal.value.application !== 'applied' && removal.value.application !== 'restart-required') {
-          return { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: failureDetail(removal.value) }
+          const restoreError = await restoreEnabled(row, index)
+          return { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: failureDetail(removal.value) + restoreHint(restoreError) }
         }
         patchRow(index, { runStep: 'installing' })
         let install
@@ -765,16 +758,18 @@ window.__ModuleLoader__.load({
                   ? { spec: row.target.spec, requestId }
                   : { registry: row.registry, requestId })
                 if (!answer.ok) {
-                  outcome = { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: answer.error.message }
+                  const restoreError = await restoreEnabled(row, index)
+                  outcome = { name: row.name, from: row.version, to: row.target.version, status: 'failed', error: answer.error.message + restoreHint(restoreError) }
                 } else {
                   const value = answer.value
                   const application = value.result.application
-                  const code = value.result.error === undefined ? undefined : value.result.error.code
                   if (application === 'applied') outcome = { name: row.name, from: value.from, to: value.to, status: 'updated' }
                   else if (application === 'restart-required') outcome = { name: row.name, from: value.from, to: value.to, status: 'restart' }
                   else if (application === 'cancelled') outcome = { name: row.name, from: value.from, to: value.to, status: 'cancelled' }
-                  else if (typeof code === 'string' && OVERWRITE_ON_REMOVAL.indexOf(code) >= 0) outcome = await installOverRow(row, index, requestId)
-                  else outcome = { name: row.name, from: value.from, to: value.to, status: 'failed', error: failureDetail(value.result) }
+                  else {
+                    const restoreError = await restoreEnabled(row, index)
+                    outcome = { name: row.name, from: value.from, to: value.to, status: 'failed', error: failureDetail(value.result) + restoreHint(restoreError) }
+                  }
                 }
               }
             } catch (error) {
