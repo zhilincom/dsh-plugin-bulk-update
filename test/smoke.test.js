@@ -63,3 +63,9 @@ test('client restores the enabled state when an update fails', async () => {
   assert.ok(source.includes('restoreEnabled'), 'client must route failures through the enabled-state restore')
 })
 
+test('client passes an options argument to the Remote listBundles call', async () => {
+  const source = await read('client.js')
+  assert.ok(source.includes('listBundles({})'), 'listBundles must receive its options argument, as DSH 0.3 rejects a zero-argument call')
+  assert.ok(!/listBundles\(\s*\)/.test(source), 'listBundles must not be called without arguments')
+})
+

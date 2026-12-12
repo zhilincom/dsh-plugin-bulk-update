@@ -453,7 +453,7 @@ window.__ModuleLoader__.load({
           } catch (error) {
             registryUrl = undefined
           }
-          const answer = await ctx.remote.pluginManager.listBundles()
+          const answer = await ctx.remote.pluginManager.listBundles({})
           if (!answer.ok) throw new Error(answer.error.message)
           const bundles = answer.value.filter(bundle => bundle.installed && bundle.availability === 'profile'
             && bundle.update !== undefined && bundle.name !== PACKAGE_NAME)
