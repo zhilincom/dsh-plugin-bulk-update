@@ -39,6 +39,7 @@ window.__ModuleLoader__.load({
         empty: '没有可批量更新的插件。',
         emptyHint: '只有从 npm（registry）或 Git 安装的非内置插件才有更新入口。',
         errorTitle: '检查失败',
+        enableFailed: (reason) => reason === undefined ? '插件已安装，但未能启用' : `插件已安装，但未能启用：${reason}`,
         checkedAt: (time) => `上次检查：${time}`,
         notChecked: '尚未检查',
         gitPending: '需要插件索引',
@@ -100,6 +101,7 @@ window.__ModuleLoader__.load({
         empty: 'No plugins to update in bulk.',
         emptyHint: 'Only third-party plugins installed from npm (registry) or Git can be updated.',
         errorTitle: 'Check failed',
+        enableFailed: (reason) => reason === undefined ? 'Installed, but enabling it failed' : `Installed, but enabling it failed: ${reason}`,
         checkedAt: (time) => `Last check: ${time}`,
         notChecked: 'Not checked yet',
         gitPending: 'Needs a plugin index',
@@ -637,9 +639,17 @@ window.__ModuleLoader__.load({
         store.patch({ phase: 'ready' })
       }
 
-      function failureDetail(result) {
+      function failureDetail(result, describeEnable = true) {
         const error = result.error
-        if (error !== undefined && typeof error.message === 'string' && error.message.length > 0) return error.message
+        const text = error === undefined
+          ? undefined
+          : [error.diagnostic, error.message].find(item => typeof item === 'string' && item.length > 0)
+        if (result.stage === 'enable') {
+          if (describeEnable) return t('enableFailed')(text)
+          return text ?? t('rowFailed')
+        }
+        if (text !== undefined) return text
+        if (error !== undefined) return t('rowFailed')
         const output = result.packageResult === undefined ? undefined : result.packageResult.output
         if (typeof output === 'string') {
           const lines = output.split('\n').map(line => line.trim()).filter(line => line.length > 0)
@@ -660,7 +670,7 @@ window.__ModuleLoader__.load({
           const answer = await ctx.remote.pluginManager.setBundleEnabled(row.name, true)
           if (!answer.ok) return answer.error.message
           const application = answer.value.application
-          if (application === 'failed') return failureDetail(answer.value)
+          if (application === 'failed') return failureDetail(answer.value, false)
           return undefined
         } catch (error) {
           return messageOf(error)

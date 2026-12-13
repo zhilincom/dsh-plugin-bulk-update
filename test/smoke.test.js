@@ -69,3 +69,8 @@ test('client passes an options argument to the Remote listBundles call', async (
   assert.ok(!/listBundles\(\s*\)/.test(source), 'listBundles must not be called without arguments')
 })
 
+test('failure detail reads the management diagnostic', async () => {
+  const source = await read('client.js')
+  assert.ok(source.includes('error.diagnostic'), 'failureDetail must surface the ManagementError diagnostic')
+  assert.ok(source.includes('enableFailed'), 'a failed enablement must be described as an installed plugin that did not start')
+})
