@@ -1,0 +1,286 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const clientSource = await readFile(path.join(root, 'client.js'), 'utf8')
+const STORAGE_KEY = 'bulkUpdate:checkConcurrency'
+
+function createElement(type, props, ...children) {
+  return { type, props: props ?? {}, children: children.flatMap((child) => (Array.isArray(child) ? child : [child])) }
+}
+
+function textOf(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  return node.type === 'style' ? '' : (node.children ?? []).map(textOf).join('')
+}
+
+function nodesOf(node, found = []) {
+  if (node === null || node === undefined || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return found
+  if (Array.isArray(node)) { for (const child of node) nodesOf(child, found); return found }
+  found.push(node)
+  for (const child of node.children ?? []) nodesOf(child, found)
+  return found
+}
+
+function button(tree, label) {
+  const matches = nodesOf(tree).filter((node) => node.type === 'button' && textOf(node) === label)
+  assert.equal(matches.length, 1, `expected one button labelled ${label}, found ${matches.length}`)
+  return matches[0]
+}
+
+function numberInput(tree) {
+  const matches = nodesOf(tree).filter((node) => node.type === 'input' && node.props.type === 'number')
+  assert.equal(matches.length, 1)
+  return matches[0]
+}
+
+function flush() {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+async function flushUntil(predicate) {
+  for (let tries = 0; tries < 30; tries++) {
+    if (predicate()) return
+    await flush()
+  }
+  assert.ok(predicate(), 'condition was not reached after flushing queued work')
+}
+
+function deferred() {
+  let resolve
+  const promise = new Promise((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+function mount({ stored = {}, writeThrows = false } = {}) {
+  let captured
+  const values = new Map(Object.entries(stored))
+  const hook = { state: [], cursor: 0, effects: 0, render: 0, unsubscribe: undefined }
+  let dictionaries
+  let Panel
+  let reloads = 0
+  const uuid = { count: 0 }
+  const sandbox = {
+    window: { __ModuleLoader__: { load(module) { captured = module } } },
+    localStorage: {
+      getItem(key) { return values.has(key) ? values.get(key) : null },
+      setItem(key, value) { if (writeThrows) throw new Error('storage unavailable'); values.set(key, String(value)) },
+    },
+    sessionStorage: { getItem() { return null }, setItem() {}, removeItem() {} },
+    fetch: async () => ({ ok: false, status: 404 }),
+    crypto: { randomUUID: () => `request-${++uuid.count}` },
+    location: { reload() { reloads++ } },
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    console,
+  }
+  vm.runInNewContext(clientSource, sandbox)
+  assert.ok(captured, 'client did not register with the loader')
+  const React = {
+    createElement,
+    useState(initial) {
+      const index = hook.cursor++
+      if (!(index in hook.state)) hook.state[index] = initial
+      return [hook.state[index], (next) => { hook.state[index] = typeof next === 'function' ? next(hook.state[index]) : next }]
+    },
+    useEffect(effect) {
+      // The first effect is the store subscription. The second is the automatic
+      // initial check; tests trigger the real "重新检查" button explicitly instead.
+      if (hook.render === 1 && hook.effects === 0) hook.unsubscribe = effect()
+      hook.effects++
+    },
+  }
+  const ctx = {
+    remote: {
+      pluginManager: {
+        registries: async () => ({ ok: false }),
+        listBundles: async () => ({ ok: true, value: [] }),
+        listVersions: async () => ({ ok: true, value: { status: 'current' } }),
+        updateBundle: async () => ({ ok: false, error: { message: 'not stubbed' } }),
+      },
+      pluginMarket: {},
+      $on: () => () => {},
+    },
+    locale: {
+      register(namespace, registered) { dictionaries = registered.zh },
+      bind() { return (key) => { const value = dictionaries[key]; assert.notEqual(value, undefined, `missing dictionary key ${key}`); return value } },
+    },
+    slots: { inject(name, factory) { factory() }, register(config, component) { Panel = component } },
+    effect(setup) { setup() },
+  }
+  const exported = captured.factory((name) => { assert.equal(name, 'react'); return React })
+  exported.apply(ctx)
+  return {
+    ctx,
+    values,
+    get reloads() { return reloads },
+    render() {
+      hook.cursor = 0
+      hook.effects = 0
+      hook.render++
+      return Panel()
+    },
+    click(tree, label) {
+      const control = button(tree, label)
+      assert.notEqual(control.props.disabled, true, `${label} should not be disabled here`)
+      control.props.onClick()
+    },
+    dispose() { hook.unsubscribe?.() },
+  }
+}
+
+function registryRow(index) {
+  return { name: `pkg-${String(index).padStart(2, '0')}`, installed: true, availability: 'profile', update: 'registry', version: '1.0.0', enabled: true, source: 'pkg' }
+}
+
+test('检查并发数默认为 10，输入有范围且页面展示真实持久化的值', () => {
+  const page = mount()
+  const tree = page.render()
+  const input = numberInput(tree)
+  assert.equal(input.props.value, '10')
+  assert.equal(input.props.min, 1)
+  assert.equal(input.props.max, 20)
+  assert.match(textOf(tree), /1–20.*默认 10.*更新仍逐个执行.*下次检查起生效/)
+  assert.equal(page.values.has(STORAGE_KEY), false)
+
+  const restored = mount({ stored: { [STORAGE_KEY]: '4' } })
+  assert.equal(numberInput(restored.render()).props.value, '4')
+})
+
+test('合法值会保存，非法输入不改有效上限，失焦后恢复已保存的值', () => {
+  const page = mount({ stored: { [STORAGE_KEY]: '4' } })
+  let tree = page.render()
+  numberInput(tree).props.onChange({ target: { value: '2' } })
+  assert.equal(page.values.get(STORAGE_KEY), '2')
+  tree = page.render()
+  assert.equal(numberInput(tree).props.value, '2')
+
+  for (const draft of ['0', '21', '1.5', 'abc', '']) {
+    numberInput(tree).props.onChange({ target: { value: draft } })
+    assert.equal(page.values.get(STORAGE_KEY), '2')
+    tree = page.render()
+    assert.equal(numberInput(tree).props.value, draft)
+    assert.ok(textOf(tree).includes('请输入 1–20 的整数，当前仍使用 2。'))
+    numberInput(tree).props.onBlur()
+    tree = page.render()
+    assert.equal(numberInput(tree).props.value, '2')
+  }
+})
+
+test('浏览器拒绝持久化时仍能在本次打开期间使用新值并给出提示', () => {
+  const page = mount({ writeThrows: true })
+  let tree = page.render()
+  numberInput(tree).props.onChange({ target: { value: '5' } })
+  tree = page.render()
+  assert.equal(numberInput(tree).props.value, '5')
+  assert.ok(textOf(tree).includes('浏览器无法保存此设置，仅本次打开期间有效。'))
+})
+
+test('版本检查的在途请求数遵守已保存上限，默认值 10 亦生效', async (t) => {
+  for (const { stored, rows, expected } of [
+    { stored: { [STORAGE_KEY]: '2' }, rows: 5, expected: 2 },
+    { stored: {}, rows: 12, expected: 10 },
+  ]) {
+    await t.test(`配置 ${expected}，${rows} 个插件`, async () => {
+      const page = mount({ stored })
+      page.ctx.remote.pluginManager.listBundles = async () => ({ ok: true, value: Array.from({ length: rows }, (_, index) => registryRow(index)) })
+      let active = 0
+      let peak = 0
+      let calls = 0
+      const waiting = []
+      page.ctx.remote.pluginManager.listVersions = async () => {
+        calls++
+        active++
+        peak = Math.max(peak, active)
+        await new Promise((done) => waiting.push(() => { active--; done() }))
+        return { ok: true, value: { status: 'listed', versions: [] } }
+      }
+      page.click(page.render(), '重新检查')
+      await flushUntil(() => waiting.length === expected)
+      assert.equal(active, expected)
+      assert.equal(calls, expected)
+      let released = 0
+      while (released < rows) {
+        const target = Math.min(waiting.length, released + expected)
+        while (released < target) {
+          waiting[released]()
+          released++
+        }
+        await flushUntil(() => waiting.length > released || active === 0)
+      }
+      await flushUntil(() => textOf(page.render()).split('已是最新').length - 1 === rows)
+      assert.equal(calls, rows)
+      assert.equal(peak, expected)
+      page.dispose()
+    })
+  }
+})
+
+test('刷新页面按钮常驻在标题区，更新仍逐个执行且不会自动刷新', async () => {
+  const page = mount({ stored: { [STORAGE_KEY]: '2' } })
+  const pm = page.ctx.remote.pluginManager
+  pm.listBundles = async () => ({ ok: true, value: [registryRow(0), registryRow(1)] })
+  pm.listVersions = async () => ({ ok: true, value: { status: 'listed', registry: 'https://registry.example', versions: [{ version: '2.0.0', bundle: true }] } })
+  const first = deferred()
+  const second = deferred()
+  let active = 0
+  let peak = 0
+  const calls = []
+  pm.updateBundle = async (name, version) => {
+    calls.push({ name, version })
+    active++
+    peak = Math.max(peak, active)
+    try {
+      return await (calls.length === 1 ? first.promise : second.promise)
+    } finally {
+      active--
+    }
+  }
+  const assertRefresh = (tree) => {
+    assert.equal(nodesOf(tree).filter((node) => node.type === 'button' && textOf(node) === '刷新页面').length, 1)
+    assert.notEqual(button(tree, '刷新页面').props.disabled, true, '刷新页面按钮在任何阶段都不应被禁用')
+    button(tree, '刷新页面').props.onClick()
+  }
+
+  let tree = page.render()
+  assertRefresh(tree)
+  page.click(tree, '重新检查')
+  await flushUntil(() => textOf(page.render()).includes('更新 2 个插件'))
+  tree = page.render()
+  assertRefresh(tree)
+  page.click(tree, '更新 2 个插件')
+  tree = page.render()
+  assert.ok(nodesOf(tree).some((node) => node.props.role === 'dialog'))
+  // 确认弹窗的遮罩会挡住指针；刷新入口仍在且未禁用，但此时不触发点击。
+  assert.equal(nodesOf(tree).filter((node) => node.type === 'button' && textOf(node) === '刷新页面').length, 1)
+  assert.notEqual(button(tree, '刷新页面').props.disabled, true)
+  const reloadsBeforeUpdate = page.reloads
+  button(tree, '取消').props.onClick()
+  tree = page.render()
+  page.click(tree, '更新 2 个插件')
+  tree = page.render()
+  page.click(tree, '开始更新')
+  await flushUntil(() => calls.length === 1)
+  assert.equal(active, 1)
+  tree = page.render()
+  assertRefresh(tree)
+  first.resolve({ ok: true, value: { from: '1.0.0', to: '2.0.0', result: { application: 'applied' } } })
+  await flushUntil(() => calls.length === 2)
+  assert.equal(active, 1)
+  assert.equal(peak, 1)
+  second.resolve({ ok: true, value: { from: '1.0.0', to: '2.0.0', result: { application: 'applied' } } })
+  await flushUntil(() => textOf(page.render()).includes('全部 2 个插件已更新'))
+  assert.deepEqual(calls, [{ name: 'pkg-00', version: '2.0.0' }, { name: 'pkg-01', version: '2.0.0' }])
+  assert.equal(page.reloads, reloadsBeforeUpdate + 1, '自动开始到更新完成之间只有运行中点到的一次刷新')
+  tree = page.render()
+  assertRefresh(tree)
+  assert.equal(page.reloads, reloadsBeforeUpdate + 2)
+  page.dispose()
+})

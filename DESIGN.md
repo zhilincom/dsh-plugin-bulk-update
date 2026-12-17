@@ -250,7 +250,8 @@ interface BulkState {
 - 来源：`npm` 或 `Git · <索引标题>`，纯文本展示，不可点击（`plugins.tab` 的 owner props 只提供 `install` / `update` / `openPackage`，没有切换 tab 的能力）。
 - 底部：上次检查时间（`toLocaleTimeString()`）与检查进度。
 - 表格容器 `overflow-x: auto`，窗口过窄时横向滚动，保证插件名单行完整显示。
-- 没有顶部「可更新数量按来源分列」统计，也没有独立的「刷新」按钮；重新加载用「重新检查」。
+- 没有顶部「可更新数量按来源分列」统计；页头右侧有常驻「刷新页面」按钮（`location.reload()`，重载浏览器页面），列表的重新加载仍用「重新检查」。
+- 工具条下方有「同时检查」数字输入，范围 1–20，默认 10。设置只保存在当前浏览器 `localStorage` 的 `bulkUpdate:checkConcurrency`；合法输入立即保存，非法草稿保留提示、不改有效上限，失焦恢复已保存值；写入失败时本次打开期间仍生效并提示。
 
 ### 5.2 交互规则
 
@@ -262,7 +263,7 @@ interface BulkState {
 | 更新选中 | 至少一个可更新行，先弹出确认弹窗（见 §5.3），确认后进入串行执行 |
 | 取消 | 置 `cancelRequested`；当前包不受影响，尚未开始的包标「已取消」，执行完停下 |
 | 返回列表（汇总页） | 回到列表并全量 `load()`（重新 `listBundles` 并检查所有候选） |
-| 刷新页面（汇总页） | `location.reload()` |
+| 刷新页面（页头常驻） | `location.reload()`；检查、更新、汇总时都显示且不禁用；确认弹窗打开时仍由遮罩挡住，需先处理弹窗 |
 | 切走 tab | controller 继续执行；切回时展示最新快照 |
 
 ### 5.3 开始前的确认弹窗
@@ -281,7 +282,7 @@ interface BulkState {
   - 汇总横幅显示 `doneTitle`：「全部 N 个插件已更新」/「N 个插件已更新，M 个需要重启后生效」/「N 个成功，M 个失败」；
   - 有取消时额外显示「其余插件未更新。」；
   - 横幅内直接列出每个包 `名称 from → to`，失败项追加 ` · 错误`；
-  - 按钮：「返回列表」「刷新页面」。
+  - 按钮：「返回列表」；「刷新页面」统一放在页头，所有阶段都能看到并直接使用。
 - 本次汇总写入 `sessionStorage`（键 `bulkUpdate:lastRun`，内容 `{ at, ok, restart, outcomes }`），手动刷新后 tab 首次挂载时读取并展示一次性的「上次批量更新」横幅（列 outcomes，可关闭），避免刷新把结果吞掉。
 - 存在 `application === 'restart-required'` 时，汇总标题里提示「M 个需要重启后生效」。
 
@@ -295,7 +296,7 @@ interface BulkState {
 2. `ctx.remote.pluginManager.listBundles()`；失败 → 顶部错误条 + 重新检查。
 3. 过滤 `installed && availability === 'profile' && update !== undefined`；**不排序、不把本插件置末位**（本插件 link 安装时没有 `update`，自然不出现）。
    - 同时并发读取 profile 的补丁绑定（Host 只读路由，见 §3.1），按包名挂到每行 `patchBinding`；请求失败、401/404 或 Host 半边未激活时全部为空，只少一条提示，不阻塞检查。
-4. **registry 路**：对每个 `update === 'registry'` 的包并发调用 `listVersions(name, {})`，最多 **10 路并发**（常量 `CHECK_CONCURRENCY`）。UI 显示「检查中 done/total」。
+4. **registry 路**：对每个 `update === 'registry'` 的包并发调用 `listVersions(name, {})`，最多同时进行「同时检查」个请求（1–20，默认 `CHECK_CONCURRENCY = 10`）。每次 `load()` 开始时捕获当次值，修改设置从下一次检查起生效；UI 在检查时禁用「重新检查」，不打断在途检查。UI 显示「检查中 done/total」。
    - `listed` → 用官方 `updateTarget` 规则选目标；
    - `refused` → `phase: 'refused'`，`detail` 取 `list.value.reason`；
    - RPC / 网络失败 → `phase: 'error'`，`detail` 取错误消息。
@@ -348,7 +349,7 @@ run.current = undefined
 
 ### 6.3 收尾
 
-1. 不自动重新 `listBundles` 或重新检查；汇总页提供「返回列表」（全量 `load()`）与「刷新页面」（`location.reload()`）。
+1. 不自动重新 `listBundles` 或重新检查；汇总页提供「返回列表」（全量 `load()`），「刷新页面」仍在页头常驻（`location.reload()`）。
 2. 汇总写入 `sessionStorage['bulkUpdate:lastRun']`（`{ at, ok, restart, outcomes }`），刷新后作为一次性通知展示。
 3. 汇总横幅列出每个包的 from → to 与失败详情；有 `restart` 时标题提示需要重启。
 4. 状态从 `running` 变为 `done`，保留本次结果直到「返回列表」或手动刷新。
@@ -419,7 +420,7 @@ run.current = undefined
 - **git 更新风险**：git 更新恢复的是旧 commit spec，若市场索引在批量期间变化（条目被下架/改 commit），可能出现「目标版本已不在索引」的失败——Host 会在卸载前检查 `semver.gt` 与 origin，失败即停在 `check` 或恢复旧 spec。批量层不改动这些行为，只展示。
 - **多索引歧义**：同名插件出现在多个索引时，批量固定取第一个来源；与用户手动在某个 tab 里点的结果可能不同。UI 明示来源，避免误解。
 - **更新自身**：本插件 link 安装不会出现；若从 registry 安装并更新自身，页面会随包被移除而失效，需要手动刷新（未实现跳过，见 §14）。
-- **大量插件检查耗时**：registry 每个包一次 registry 查询，20 个包可能数十秒；git 每索引最多 10 页（100 条/页，Host 侧有文档缓存），不做逐包请求；进度可见，检查阶段 registry 10 路并发。
+- **大量插件检查耗时**：registry 每个包一次 registry 查询，20 个包可能数十秒；git 每索引最多 10 页（100 条/页，Host 侧有文档缓存），不做逐包请求；进度可见，检查阶段 registry 按并发设置执行（默认 10）。
 - **失败恢复失败**：极端情况下插件会被卸掉且旧版恢复失败，这是官方更新同样存在的风险；当前 UI 只展示错误文本，没有专门的「恢复失败」高亮。
 
 ---
@@ -481,8 +482,8 @@ run.current = undefined
 | git 条目获取 | 只用 `search` 分页拉全量建 `name → entry` 表（`entry` 不是 Remote，客户端不可调用）；每索引最多 10 页，带 `fetchedAt` 续页；不做文档变化重拉 |
 | 多索引命中 | 按 `listIndexes()` 配置顺序取第一个能给出可更新版本的索引；UI 显示来源索引 |
 | 混合批次顺序 | 按 `listBundles()` 返回的列表顺序执行（registry 与 git 混排，不额外排序） |
-| 结束后停留 | 更新完成后不自动刷新，停留在汇总页并提供「刷新页面」；汇总经 `sessionStorage` 带到手动刷新后（§5.4，按 m01503 调整） |
-| 检查并发 | registry 10 路并发（`CHECK_CONCURRENCY`）；git 各索引并发拉取；执行仍串行 |
+| 结束后停留 | 更新完成后不自动刷新，停留在汇总页；「刷新页面」在页头常驻；汇总经 `sessionStorage` 带到手动刷新后（§5.4） |
+| 检查并发 | registry 按浏览器本地设置 1–20 并发（默认 10，常量 `CHECK_CONCURRENCY`）；git 各索引并发拉取；执行仍串行 |
 
 ---
 
@@ -504,6 +505,7 @@ run.current = undefined
 
 - **取消**：实现为「设置标记，当前包继续、后续包跳过」，与官方「一次更新 = 移除 + 安装」不可中途打断一致；设计原稿未明确这一点。
 - **检查并发**：设计 §6.1 原写 2 路并发，实际实现为 10 路（`CHECK_CONCURRENCY`）并让各插件索引并发拉取；只在检查阶段并发，**更新执行仍严格串行**（profile 文件锁要求）。
+- **并发设置与刷新按钮（2026-12-18）**：只让版本检查的并发可调（1–20，默认 10，浏览器 `localStorage` 保存，下次检查生效）；更新循环的串行逻辑不变。刷新按钮从汇总移到页头常驻，操作仍是 `location.reload()`。离线行为测试覆盖输入校验、持久化失败降级、实际检查并发上限、各阶段刷新入口和更新串行；未在真实 DSH 页面里做点击验收。
 - **失败原因**：Host 的 `ChangeResult.error` 可能为空（例如 pnpm 装出的版本与期望版本不符），因此失败详情优先取 `error.message`，否则从 `packageResult.output` 中提取 `dsh: … rejected …` 行，再兜底取输出最后一行。
 - **来源标签**：索引 `title` 是 `{ zh, en }` 对象，按当前语言取值后再显示，避免 `[object Object]`。
 - **最后更新时间**：官方 Host 不提供「当前已装版本发布时间」，按确认需求实现为检查阶段直连 registry 读取 `time[version]`（仅展示，不参与更新判定，失败显示 `—`）；git 包取索引条目的 `publishTimestamp`。

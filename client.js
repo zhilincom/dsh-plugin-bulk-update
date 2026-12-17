@@ -72,6 +72,11 @@ window.__ModuleLoader__.load({
         cancelledHint: '其余插件未更新。',
         reloadHint: '已完成，刷新页面以加载新版本。',
         lastRunTitle: '上次批量更新',
+        checkConcurrency: '同时检查',
+        checkConcurrencyUnit: '项',
+        checkConcurrencyHint: '1–20，默认 10；只控制版本检查，插件更新仍逐个执行，下次检查起生效。',
+        checkConcurrencyInvalid: (value) => `请输入 1–20 的整数，当前仍使用 ${value}。`,
+        checkConcurrencySaveFailed: '浏览器无法保存此设置，仅本次打开期间有效。',
       },
       en: {
         title: 'Bulk plugin updates',
@@ -134,6 +139,11 @@ window.__ModuleLoader__.load({
         cancelledHint: 'The remaining plugins were not updated.',
         reloadHint: 'Done. Reload the page to load the new versions.',
         lastRunTitle: 'Last bulk update',
+        checkConcurrency: 'Check at once',
+        checkConcurrencyUnit: 'items',
+        checkConcurrencyHint: '1–20, default 10. Only controls version checks; updates still run one at a time. Applies to the next check.',
+        checkConcurrencyInvalid: (value) => `Enter a whole number from 1 to 20; still using ${value}.`,
+        checkConcurrencySaveFailed: 'This browser cannot save the setting; it applies only while this page is open.',
       },
     }
 
@@ -343,7 +353,27 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const CHECK_CONCURRENCY_KEY = 'bulkUpdate:checkConcurrency'
+    const CHECK_CONCURRENCY_MAX = 20
+
+    function parseCheckConcurrency(value) {
+      if (typeof value !== 'number' && typeof value !== 'string') return undefined
+      const text = String(value).trim()
+      if (!/^\d+$/.test(text)) return undefined
+      const parsed = Number(text)
+      return parsed >= 1 && parsed <= CHECK_CONCURRENCY_MAX ? parsed : undefined
+    }
+
+    function readCheckConcurrency() {
+      try {
+        return parseCheckConcurrency(localStorage.getItem(CHECK_CONCURRENCY_KEY)) ?? CHECK_CONCURRENCY
+      } catch (error) {
+        return CHECK_CONCURRENCY
+      }
+    }
+
     function createStore() {
+      const checkConcurrency = readCheckConcurrency()
       let state = {
         phase: 'idle',
         rows: [],
@@ -354,6 +384,9 @@ window.__ModuleLoader__.load({
         run: undefined,
         summary: undefined,
         lastRun: readLastRun(),
+        checkConcurrency,
+        checkConcurrencyDraft: String(checkConcurrency),
+        checkConcurrencySaveFailed: false,
       }
       const listeners = new Set()
       return {
@@ -380,6 +413,28 @@ window.__ModuleLoader__.load({
         const rows = store.get().rows.slice()
         rows[index] = { ...rows[index], ...patch }
         store.patch({ rows })
+      }
+
+      // 只更新浏览器里的检查设置，不动 profile；原生字段可能产生空串或小数，草稿在失焦时再归位。
+      function setCheckConcurrencyDraft(value) {
+        const draft = String(value)
+        const parsed = parseCheckConcurrency(draft)
+        if (parsed === undefined) {
+          store.patch({ checkConcurrencyDraft: draft })
+          return
+        }
+        store.patch({ checkConcurrency: parsed, checkConcurrencyDraft: String(parsed), checkConcurrencySaveFailed: false })
+        try {
+          localStorage.setItem(CHECK_CONCURRENCY_KEY, String(parsed))
+        } catch (error) {
+          store.patch({ checkConcurrencySaveFailed: true })
+        }
+      }
+
+      function commitCheckConcurrency() {
+        const state = store.get()
+        const parsed = parseCheckConcurrency(state.checkConcurrencyDraft)
+        store.patch({ checkConcurrencyDraft: String(parsed ?? state.checkConcurrency) })
       }
 
       function applyDefaultSelection(rows) {
@@ -447,6 +502,7 @@ window.__ModuleLoader__.load({
       async function load() {
         if (store.get().checking) return
         const token = ++generation
+        const concurrency = store.get().checkConcurrency
         store.patch({ checking: true, phase: 'checking', error: undefined, rows: [], selected: {}, summary: undefined, run: undefined, checkProgress: undefined })
         try {
           try {
@@ -596,7 +652,7 @@ window.__ModuleLoader__.load({
             }
           }
           const workers = []
-          for (let i = 0; i < Math.min(CHECK_CONCURRENCY, total); i++) workers.push(worker())
+          for (let i = 0; i < Math.min(concurrency, total); i++) workers.push(worker())
           await Promise.all(workers)
           if (token !== generation) return
           applyDefaultSelection(store.get().rows)
@@ -817,12 +873,14 @@ window.__ModuleLoader__.load({
         store.patch({ cancelRequested: true })
       }
 
-      return { store, load, toggle, toggleAll, openConfirm, cancelConfirm, run, cancelRun, backToList, dismissLastRun }
+      return { store, load, toggle, toggleAll, openConfirm, cancelConfirm, run, cancelRun, backToList, dismissLastRun, setCheckConcurrencyDraft, commitCheckConcurrency }
     }
 
     const css = [
       '.bulkUpdate-root{display:flex;flex-direction:column;gap:16px;padding:24px 28px;min-height:0;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family);}',
       '.bulkUpdate-head{display:flex;flex-direction:column;gap:6px;}',
+      '.bulkUpdate-headRow{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;}',
+      '.bulkUpdate-headings{display:flex;flex-direction:column;gap:6px;min-width:0;}',
       '.bulkUpdate-title{font-size:18px;font-weight:600;margin:0;}',
       '.bulkUpdate-sub{font-size:13px;color:var(--dsw-alias-label-secondary);margin:0;line-height:1.5;}',
       '.bulkUpdate-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}',
@@ -831,6 +889,8 @@ window.__ModuleLoader__.load({
       '.bulkUpdate-button:disabled{background:var(--dsw-alias-button-dimmed);cursor:default;}',
       '.bulkUpdate-button-quiet{background:transparent;border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);}',
       '.bulkUpdate-button-quiet:hover{background:var(--dsw-alias-interactive-bg-hover);}',
+      '.bulkUpdate-setting{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary);}',
+      '.bulkUpdate-number{width:64px;height:28px;padding:2px 6px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;}',
       '.bulkUpdate-table{width:100%;border-collapse:collapse;font-size:13px;table-layout:auto;}',
       '.bulkUpdate-tableWrap{overflow-x:auto;}',
       '.bulkUpdate-table th{text-align:left;font-weight:500;color:var(--dsw-alias-label-secondary);padding:8px 10px;border-bottom:1px solid var(--dsw-alias-border-l2);white-space:nowrap;}',
@@ -907,11 +967,16 @@ window.__ModuleLoader__.load({
         const progress = state.run === undefined ? undefined : state.run
         const summary = state.summary
 
+        const concurrencyInvalid = parseCheckConcurrency(state.checkConcurrencyDraft) === undefined
+
         return h('div', { className: 'bulkUpdate-root' },
           h('style', null, css),
           h('div', { className: 'bulkUpdate-head' },
-            h('h2', { className: 'bulkUpdate-title' }, t('title')),
-            h('p', { className: 'bulkUpdate-sub' }, t('subtitle'))),
+            h('div', { className: 'bulkUpdate-headRow' },
+              h('div', { className: 'bulkUpdate-headings' },
+                h('h2', { className: 'bulkUpdate-title' }, t('title')),
+                h('p', { className: 'bulkUpdate-sub' }, t('subtitle'))),
+              h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet bulkUpdate-refresh', onClick: () => { location.reload() } }, t('refreshPage')))),
           state.error === undefined ? null : h('div', { className: 'bulkUpdate-banner bulkUpdate-banner-error' }, `${t('errorTitle')}: ${state.error}`),
           state.lastRun === undefined ? null : h('div', { className: 'bulkUpdate-banner' },
             h('div', { className: 'bulkUpdate-banner-title' }, t('lastRunTitle')),
@@ -923,8 +988,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bulkUpdate-banner-title' }, t('doneTitle')(summary.ok, summary.fail, summary.restart)),
             summary.cancelled > 0 ? h('div', { className: 'bulkUpdate-outcomes' }, t('cancelledHint')) : null,
             h('div', { className: 'bulkUpdate-dialog-actions' },
-              h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', onClick: () => controller.backToList() }, t('runAgain')),
-              h('button', { type: 'button', className: 'bulkUpdate-button', onClick: () => { location.reload() } }, t('refreshPage'))),
+              h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', onClick: () => controller.backToList() }, t('runAgain'))),
             h('div', { className: 'bulkUpdate-outcomes' }, summary.outcomes.map(item => h('div', { key: item.name },
               `${item.name} ${item.from ?? ''} → ${item.to ?? ''}${item.error === undefined ? '' : ` · ${item.error}`}${item.note === undefined ? '' : ` · ${item.note}`}`)))),
           h('div', { className: 'bulkUpdate-toolbar' },
@@ -937,6 +1001,19 @@ window.__ModuleLoader__.load({
             progress === undefined ? null : h('span', { className: 'bulkUpdate-muted' }, t('runningTitle')(progress.done, progress.total) + (progress.current === undefined ? '' : ` · ${progress.current}`)),
             h('button', { type: 'button', className: 'bulkUpdate-button', disabled: selectedCount === 0 || busy || finished || state.checking, onClick: () => controller.openConfirm() }, t('update')(selectedCount)),
             busy ? h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', onClick: () => controller.cancelRun() }, t('cancelRun')) : null),
+          h('div', { className: 'bulkUpdate-setting' },
+            h('label', null,
+              t('checkConcurrency') + ' ',
+              h('input', {
+                type: 'number', min: 1, max: CHECK_CONCURRENCY_MAX, step: 1,
+                className: 'bulkUpdate-number', value: state.checkConcurrencyDraft,
+                onChange: (event) => controller.setCheckConcurrencyDraft(event.target.value),
+                onBlur: () => controller.commitCheckConcurrency(),
+              }),
+              ' ' + t('checkConcurrencyUnit')),
+            h('span', { className: 'bulkUpdate-muted' }, t('checkConcurrencyHint')),
+            concurrencyInvalid ? h('span', { className: 'bulkUpdate-warn' }, t('checkConcurrencyInvalid')(state.checkConcurrency)) : null,
+            state.checkConcurrencySaveFailed ? h('span', { className: 'bulkUpdate-warn' }, t('checkConcurrencySaveFailed')) : null),
           rows.length === 0
             ? h('div', { className: 'bulkUpdate-empty' }, t('empty'), h('div', null, t('emptyHint')))
             : h('div', { className: 'bulkUpdate-tableWrap' }, h('table', { className: 'bulkUpdate-table' },
