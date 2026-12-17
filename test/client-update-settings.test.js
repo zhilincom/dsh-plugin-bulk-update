@@ -157,6 +157,19 @@ test('检查并发数默认为 10，输入有范围且页面展示真实持久�
   assert.match(textOf(tree), /1–20.*默认 10.*更新仍逐个执行.*下次检查起生效/)
   assert.equal(page.values.has(STORAGE_KEY), false)
 
+  const toolbars = nodesOf(tree).filter((node) => typeof node.props.className === 'string' && node.props.className.split(' ').includes('bulkUpdate-toolbar'))
+  assert.equal(toolbars.length, 1)
+  const toolbar = toolbars[0]
+  assert.equal(textOf(toolbar.children[0]), '重新检查', '并发设置与检查按钮共用同一个工具条')
+  const setting = nodesOf(tree).filter((node) => node.props.className === 'bulkUpdate-setting')
+  assert.equal(setting.length, 1)
+  assert.equal(setting[0], toolbar.children[toolbar.children.length - 1], '设置块是工具条最后一个子项，不再另起一行')
+  assert.ok(nodesOf(toolbar).includes(input))
+  const style = tree.children.find((node) => node.type === 'style')
+  const cssText = style.children.join('')
+  assert.match(cssText, /\.bulkUpdate-setting\{[^}]*margin-left:auto;/)
+  assert.match(cssText, /\.bulkUpdate-toolbar\{[^}]*align-items:center;[^}]*flex-wrap:wrap;/)
+
   const restored = mount({ stored: { [STORAGE_KEY]: '4' } })
   assert.equal(numberInput(restored.render()).props.value, '4')
 })
