@@ -147,31 +147,51 @@ function registryRow(index) {
   return { name: `pkg-${String(index).padStart(2, '0')}`, installed: true, availability: 'profile', update: 'registry', version: '1.0.0', enabled: true, source: 'pkg' }
 }
 
-test('检查并发数默认为 10，输入有范围且页面展示真实持久化的值', () => {
+test('检查并发数默认为 10，范围为 1–100，设置与检查按钮分居工具栏左右且不折行', () => {
   const page = mount()
   const tree = page.render()
   const input = numberInput(tree)
   assert.equal(input.props.value, '10')
   assert.equal(input.props.min, 1)
-  assert.equal(input.props.max, 20)
-  assert.match(textOf(tree), /1–20.*默认 10.*更新仍逐个执行.*下次检查起生效/)
+  assert.equal(input.props.max, 100)
+  assert.match(textOf(tree), /1–100.*默认 10.*仅用于版本检查.*不并行更新.*下次检查生效/)
   assert.equal(page.values.has(STORAGE_KEY), false)
 
   const toolbars = nodesOf(tree).filter((node) => typeof node.props.className === 'string' && node.props.className.split(' ').includes('bulkUpdate-toolbar'))
   assert.equal(toolbars.length, 1)
   const toolbar = toolbars[0]
-  assert.equal(textOf(toolbar.children[0]), '重新检查', '并发设置与检查按钮共用同一个工具条')
+  assert.equal(toolbar.children.length, 2, '工具栏只有左侧操作区和右侧设置两块')
+  const controls = toolbar.children[0]
+  assert.equal(controls.props.className, 'bulkUpdate-toolbarControls')
+  assert.equal(textOf(controls.children[0]), '重新检查', '检查按钮在左侧操作区')
   const setting = nodesOf(tree).filter((node) => node.props.className === 'bulkUpdate-setting')
   assert.equal(setting.length, 1)
-  assert.equal(setting[0], toolbar.children[toolbar.children.length - 1], '设置块是工具条最后一个子项，不再另起一行')
-  assert.ok(nodesOf(toolbar).includes(input))
+  assert.equal(setting[0], toolbar.children[1], '设置块是工具栏的右侧独立列，与检查按钮并排')
+  assert.ok(nodesOf(controls).some((node) => node.type === 'button' && textOf(node) === '重新检查'))
+  assert.equal(nodesOf(controls).includes(input), false, '设置输入框不混入左侧按钮区')
+  assert.ok(nodesOf(setting[0]).includes(input))
+  const hint = nodesOf(setting[0]).find((node) => typeof node.props.className === 'string' && node.props.className.includes('bulkUpdate-settingHint'))
+  assert.ok(hint, '说明文字有独立的单行省略样式')
+  assert.match(textOf(hint), /1–100/)
   const style = tree.children.find((node) => node.type === 'style')
   const cssText = style.children.join('')
-  assert.match(cssText, /\.bulkUpdate-setting\{[^}]*margin-left:auto;/)
-  assert.match(cssText, /\.bulkUpdate-toolbar\{[^}]*align-items:center;[^}]*flex-wrap:wrap;/)
+  assert.match(cssText, /\.bulkUpdate-toolbar\{[^}]*align-items:center;[^}]*flex-wrap:nowrap;/)
+  assert.match(cssText, /\.bulkUpdate-toolbarControls\{[^}]*flex-wrap:wrap;[^}]*flex:1 1 auto;[^}]*min-width:0;/)
+  assert.match(cssText, /\.bulkUpdate-setting\{[^}]*justify-content:flex-end;[^}]*flex-wrap:wrap;[^}]*flex:0 1 auto;[^}]*margin-left:auto;[^}]*min-width:0;/)
+  const hintCss = cssText.match(/\.bulkUpdate-settingHint\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(hintCss, /min-width:0/)
+  assert.match(hintCss, /overflow:hidden/)
+  assert.match(hintCss, /text-overflow:ellipsis/)
+  assert.match(hintCss, /white-space:nowrap/)
 
   const restored = mount({ stored: { [STORAGE_KEY]: '4' } })
   assert.equal(numberInput(restored.render()).props.value, '4')
+  const maximum = mount({ stored: { [STORAGE_KEY]: '100' } })
+  assert.equal(numberInput(maximum.render()).props.value, '100')
+  for (const raw of ['0', '101', '1.5', 'abc']) {
+    const fallback = mount({ stored: { [STORAGE_KEY]: raw } })
+    assert.equal(numberInput(fallback.render()).props.value, '10', `无效存储值 ${raw} 回退默认值 10`)
+  }
 })
 
 test('合法值会保存，非法输入不改有效上限，失焦后恢复已保存的值', () => {
@@ -182,16 +202,24 @@ test('合法值会保存，非法输入不改有效上限，失焦后恢复已�
   tree = page.render()
   assert.equal(numberInput(tree).props.value, '2')
 
-  for (const draft of ['0', '21', '1.5', 'abc', '']) {
+  for (const draft of ['0', '101', '1.5', 'abc', '']) {
     numberInput(tree).props.onChange({ target: { value: draft } })
     assert.equal(page.values.get(STORAGE_KEY), '2')
     tree = page.render()
     assert.equal(numberInput(tree).props.value, draft)
-    assert.ok(textOf(tree).includes('请输入 1–20 的整数，当前仍使用 2。'))
+    assert.ok(textOf(tree).includes('请输入 1–100 的整数，当前仍使用 2。'))
     numberInput(tree).props.onBlur()
     tree = page.render()
     assert.equal(numberInput(tree).props.value, '2')
   }
+
+  numberInput(tree).props.onChange({ target: { value: '100' } })
+  assert.equal(page.values.get(STORAGE_KEY), '100')
+  tree = page.render()
+  assert.equal(numberInput(tree).props.value, '100')
+  numberInput(tree).props.onChange({ target: { value: '1' } })
+  assert.equal(page.values.get(STORAGE_KEY), '1')
+  assert.equal(numberInput(page.render()).props.value, '1')
 })
 
 test('浏览器拒绝持久化时仍能在本次打开期间使用新值并给出提示', () => {
@@ -207,6 +235,7 @@ test('版本检查的在途请求数遵守已保存上限，默认值 10 亦生�
   for (const { stored, rows, expected } of [
     { stored: { [STORAGE_KEY]: '2' }, rows: 5, expected: 2 },
     { stored: {}, rows: 12, expected: 10 },
+    { stored: { [STORAGE_KEY]: '100' }, rows: 105, expected: 100 },
   ]) {
     await t.test(`配置 ${expected}，${rows} 个插件`, async () => {
       const page = mount({ stored })

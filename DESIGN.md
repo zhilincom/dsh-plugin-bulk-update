@@ -251,7 +251,7 @@ interface BulkState {
 - 底部：上次检查时间（`toLocaleTimeString()`）与检查进度。
 - 表格容器 `overflow-x: auto`，窗口过窄时横向滚动，保证插件名单行完整显示。
 - 没有顶部「可更新数量按来源分列」统计；页头右侧有常驻「刷新页面」按钮（`location.reload()`，重载浏览器页面），列表的重新加载仍用「重新检查」。
-- 「重新检查」所在的 `.bulkUpdate-toolbar` 最右侧有「同时检查」设置块（`.bulkUpdate-setting`，`margin-left:auto` 靠右，作为工具条最后一个子项；工具栏可折行，窄窗口才换行）。范围为 1–20，默认 10。设置只保存在当前浏览器 `localStorage` 的 `bulkUpdate:checkConcurrency`；合法输入立即保存，非法草稿保留提示、不改有效上限，失焦恢复已保存值；写入失败时本次打开期间仍生效并提示。
+- 「重新检查」所在的 `.bulkUpdate-toolbar` 是不换行的左右两栏：左栏 `.bulkUpdate-toolbarControls` 放检查、勾选、进度、更新与取消，右栏 `.bulkUpdate-setting` 放「同时检查」。左侧 `flex:1 1 auto` 且可自行折行；右侧 `flex:0 1 auto`、`margin-left:auto`、`justify-content:flex-end` 靠右，始终与检查按钮同一行。提示 `.bulkUpdate-settingHint` 单行省略，避免撑宽或换行。范围为 1–100，默认 10。设置只保存在当前浏览器 `localStorage` 的 `bulkUpdate:checkConcurrency`；合法输入立即保存，非法草稿保留提示、不改有效上限，失焦恢复已保存值；写入失败时本次打开期间仍生效并提示。
 
 ### 5.2 交互规则
 
@@ -297,7 +297,7 @@ interface BulkState {
 2. `ctx.remote.pluginManager.listBundles()`；失败 → 顶部错误条 + 重新检查。
 3. 过滤 `installed && availability === 'profile' && update !== undefined`；**不排序、不把本插件置末位**（本插件 link 安装时没有 `update`，自然不出现）。
    - 同时并发读取 profile 的补丁绑定（Host 只读路由，见 §3.1），按包名挂到每行 `patchBinding`；请求失败、401/404 或 Host 半边未激活时全部为空，只少一条提示，不阻塞检查。
-4. **registry 路**：对每个 `update === 'registry'` 的包并发调用 `listVersions(name, {})`，最多同时进行「同时检查」个请求（1–20，默认 `CHECK_CONCURRENCY = 10`）。每次 `load()` 开始时捕获当次值，修改设置从下一次检查起生效；UI 在检查时禁用「重新检查」，不打断在途检查。UI 显示「检查中 done/total」。
+4. **registry 路**：对每个 `update === 'registry'` 的包并发调用 `listVersions(name, {})`，最多同时进行「同时检查」个请求（1–100，默认 `CHECK_CONCURRENCY = 10`）。每次 `load()` 开始时捕获当次值，修改设置从下一次检查起生效；UI 在检查时禁用「重新检查」，不打断在途检查。UI 显示「检查中 done/total」。
    - `listed` → 用官方 `updateTarget` 规则选目标；
    - `refused` → `phase: 'refused'`，`detail` 取 `list.value.reason`；
    - RPC / 网络失败 → `phase: 'error'`，`detail` 取错误消息。
@@ -394,7 +394,7 @@ GitHub 同版本重装走 `removeBundle` + `installBundle`，安装结果同样�
 
 - 主题：只用 `--dsw-alias-*` token（背景、边框、主/次文本、品牌色、危险色）；不写死颜色。
 - 布局：与 Plugin Manager 的列表一致——行高、左右 padding、字号、分隔线；标题区自绘（`h2` + 副标题），不额外使用页面 header。
-- 工具条：「同时检查」不另起一行，放在「重新检查」所在工具栏的最右端；空间足够时与左侧按钮同行靠右，空间不足时才由工具栏折行。
+- 工具条：「同时检查」与「重新检查」等左侧操作固定在同一行的左右两端。外层不折行，仅左栏按钮在空间不足时折行；右栏保留输入和单位，过长说明单行省略。
 - 控件：
   - 原生 `<input type="checkbox">` + 自写 `.bulkUpdate-check`；
   - 按钮三态（默认/hover/disabled），`disabled` 属性与真实状态一致；
@@ -490,7 +490,7 @@ GitHub 同版本重装走 `removeBundle` + `installBundle`，安装结果同样�
 | 多索引命中 | 按 `listIndexes()` 配置顺序取第一个能给出可更新版本的索引；UI 显示来源索引 |
 | 混合批次顺序 | 按 `listBundles()` 返回的列表顺序执行（registry 与 git 混排，不额外排序） |
 | 结束后停留 | 更新完成后不自动刷新，停留在汇总页；「刷新页面」在页头常驻；汇总经 `sessionStorage` 带到手动刷新后（§5.4） |
-| 检查并发 | registry 按浏览器本地设置 1–20 并发（默认 10，常量 `CHECK_CONCURRENCY`）；git 各索引并发拉取；执行仍串行 |
+| 检查并发 | registry 按浏览器本地设置 1–100 并发（默认 10，常量 `CHECK_CONCURRENCY`）；git 各索引并发拉取；执行仍串行 |
 | 生效提示 | 方案一：只按官方 `application` 与 `restartReason` 展示，保留刷新按钮作兜底；不猜插件类型，不自动刷新或重启；调研见 `docs/UPDATE-EFFECTS.md` |
 
 ---
@@ -513,8 +513,8 @@ GitHub 同版本重装走 `removeBundle` + `installBundle`，安装结果同样�
 
 - **取消**：实现为「设置标记，当前包继续、后续包跳过」，与官方「一次更新 = 移除 + 安装」不可中途打断一致；设计原稿未明确这一点。
 - **检查并发**：设计 §6.1 原写 2 路并发，实际实现为 10 路（`CHECK_CONCURRENCY`）并让各插件索引并发拉取；只在检查阶段并发，**更新执行仍严格串行**（profile 文件锁要求）。
-- **并发设置与刷新按钮（2026-12-18）**：只让版本检查的并发可调（1–20，默认 10，浏览器 `localStorage` 保存，下次检查生效）；更新循环的串行逻辑不变。刷新按钮从汇总移到页头常驻，操作仍是 `location.reload()`。离线行为测试覆盖输入校验、持久化失败降级、实际检查并发上限、各阶段刷新入口和更新串行；未在真实 DSH 页面里做点击验收。
-- **并发设置的位置**：后续把「同时检查」从工具条下方的独立一行移入 `.bulkUpdate-toolbar` 末尾，并以 `margin-left:auto` 右对齐；空间不足时由工具栏折行。测试断言设置是工具栏最后一个子项并检查对应样式规则，不把旧的两行布局当预期。
+- **并发设置与刷新按钮（2026-12-18）**：只让版本检查的并发可调（1–100，默认 10，浏览器 `localStorage` 保存，下次检查生效）；更新循环的串行逻辑不变。刷新按钮从汇总移到页头常驻，操作仍是 `location.reload()`。离线行为测试覆盖输入校验（含 1、100 边界与无效存储值回退）、持久化失败降级、实际检查并发上限（2、10、100）、各阶段刷新入口和更新串行；未在真实 DSH 页面里做点击验收。
+- **并发设置的位置（修正）**：首次只把设置块移入同一个工具栏，但左侧按钮和完整提示的总宽超出可用宽度，整块仍折到第二行。现改为外层 `.bulkUpdate-toolbar` 不折行（`flex-wrap:nowrap`），左侧 `.bulkUpdate-toolbarControls` 独占可折行区域，右侧 `.bulkUpdate-setting` 为固定在同一行的右栏；同时缩短提示，`.bulkUpdate-settingHint` 单行省略。离线测试断言两栏结构、无换行与省略规则；另用本机无头 Chrome 加载同一结构与 CSS 做独立排版探针，在工具栏宽 1044–1327px 的多种宽度及两种 `box-sizing` 下均量得检查按钮与设置块居中同行（工具栏高 32–34px）、设置右缘贴工具栏右缘、提示未截断。该探针是独立页面，不等同于 DSH 桌面实机验收。
 - **生效提示（2026-12-18，方案一）**：`restart-required` 标「需重启 DSH 生效」并解释已知的 `restartReason`；其余成功项标「已更新」，提示先刷新再看，仍标需重启的项再重启 DSH。历史「上次批量更新」横幅也展示状态和原因。未修改 DSH 的 API；不声称能准确区分每个浏览器页面是否仍需刷新，真实页面中的桌面端行为待验收。
 - **失败原因**：Host 的 `ChangeResult.error` 可能为空（例如 pnpm 装出的版本与期望版本不符），因此失败详情优先取 `error.message`，否则从 `packageResult.output` 中提取 `dsh: … rejected …` 行，再兜底取输出最后一行。
 - **来源标签**：索引 `title` 是 `{ zh, en }` 对象，按当前语言取值后再显示，避免 `[object Object]`。
