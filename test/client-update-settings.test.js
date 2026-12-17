@@ -58,7 +58,7 @@ function deferred() {
   return { promise, resolve }
 }
 
-function mount({ stored = {}, writeThrows = false } = {}) {
+function mount({ stored = {}, writeThrows = false, session = new Map() } = {}) {
   let captured
   const values = new Map(Object.entries(stored))
   const hook = { state: [], cursor: 0, effects: 0, render: 0, unsubscribe: undefined }
@@ -72,7 +72,11 @@ function mount({ stored = {}, writeThrows = false } = {}) {
       getItem(key) { return values.has(key) ? values.get(key) : null },
       setItem(key, value) { if (writeThrows) throw new Error('storage unavailable'); values.set(key, String(value)) },
     },
-    sessionStorage: { getItem() { return null }, setItem() {}, removeItem() {} },
+    sessionStorage: {
+      getItem(key) { return session.has(key) ? session.get(key) : null },
+      setItem(key, value) { session.set(key, String(value)) },
+      removeItem(key) { session.delete(key) },
+    },
     fetch: async () => ({ ok: false, status: 404 }),
     crypto: { randomUUID: () => `request-${++uuid.count}` },
     location: { reload() { reloads++ } },
@@ -104,6 +108,7 @@ function mount({ stored = {}, writeThrows = false } = {}) {
         listBundles: async () => ({ ok: true, value: [] }),
         listVersions: async () => ({ ok: true, value: { status: 'current' } }),
         updateBundle: async () => ({ ok: false, error: { message: 'not stubbed' } }),
+        setBundleEnabled: async () => ({ ok: true, value: { application: 'applied' } }),
       },
       pluginMarket: {},
       $on: () => () => {},
@@ -120,6 +125,8 @@ function mount({ stored = {}, writeThrows = false } = {}) {
   return {
     ctx,
     values,
+    sandbox,
+    session,
     get reloads() { return reloads },
     render() {
       hook.cursor = 0
@@ -282,5 +289,133 @@ test('刷新页面按钮常驻在标题区，更新仍逐个执行且不会自�
   tree = page.render()
   assertRefresh(tree)
   assert.equal(page.reloads, reloadsBeforeUpdate + 2)
+  page.dispose()
+})
+
+async function runBatch(replies, options = {}) {
+  const page = mount(options)
+  const pm = page.ctx.remote.pluginManager
+  pm.listBundles = async () => ({ ok: true, value: replies.map((_, index) => registryRow(index)) })
+  pm.listVersions = async () => ({ ok: true, value: { status: 'listed', registry: 'https://registry.example', versions: [{ version: '2.0.0', bundle: true }] } })
+  const calls = []
+  pm.updateBundle = async (name, version) => {
+    calls.push({ name, version })
+    return replies[calls.length - 1]
+  }
+  page.click(page.render(), '重新检查')
+  await flushUntil(() => textOf(page.render()).includes(`更新 ${replies.length} 个插件`))
+  page.click(page.render(), `更新 ${replies.length} 个插件`)
+  page.click(page.render(), '开始更新')
+  await flushUntil(() => textOf(page.render()).includes('返回列表'))
+  return { page, tree: page.render(), calls }
+}
+
+function updateReply(result) {
+  return { ok: true, value: { from: '1.0.0', to: '2.0.0', result } }
+}
+
+test('按方案一区分已更新与需重启，保留原因并在手动刷新后继续提示', async () => {
+  const replyApplied = updateReply({ application: 'applied' })
+  const replyRestart = updateReply({ application: 'restart-required', restartReason: 'host-module' })
+  const replyCancelled = updateReply({ application: 'cancelled' })
+  const { page, tree } = await runBatch([replyApplied, replyRestart, replyCancelled])
+  const view = textOf(tree)
+  assert.ok(view.includes('2 个插件已更新，其中 1 个需重启 DSH 生效'))
+  assert.ok(view.includes('其余成功项如果还没显示新版本，先点右上角「刷新页面」'))
+  assert.ok(view.includes('pkg-00 1.0.0 → 2.0.0 · 已更新'))
+  assert.ok(view.includes('pkg-01 1.0.0 → 2.0.0 · 需重启 DSH 生效 · 更新涉及 DSH 自己加载的模块，需要重启 DSH 才能替换。'))
+  assert.ok(view.includes('pkg-02 1.0.0 → 2.0.0 · 已取消'))
+  assert.equal(nodesOf(tree).filter((node) => node.type === 'span' && textOf(node) === '需重启 DSH 生效').length, 1)
+  assert.equal(page.reloads, 0, '完成更新只展示提示，不自动刷新')
+
+  const saved = JSON.parse(page.session.get('bulkUpdate:lastRun'))
+  assert.equal(saved.ok, 2)
+  assert.equal(saved.restart, 1)
+  assert.deepEqual(saved.outcomes.map((item) => item.status), ['updated', 'restart', 'cancelled'])
+  assert.match(saved.outcomes[1].note, /DSH 自己加载的模块/)
+
+  page.dispose()
+  const refreshed = mount({ session: page.session })
+  const viewAfterRefresh = textOf(refreshed.render())
+  assert.ok(viewAfterRefresh.includes('上次批量更新'))
+  assert.ok(viewAfterRefresh.includes('pkg-00 1.0.0 → 2.0.0 · 已更新'))
+  assert.ok(viewAfterRefresh.includes('pkg-01 1.0.0 → 2.0.0 · 需重启 DSH 生效 · 更新涉及 DSH 自己加载的模块，需要重启 DSH 才能替换。'))
+  assert.equal(refreshed.reloads, 0)
+  refreshed.dispose()
+})
+
+test('全部成功项都需重启时只提示重启不由刷新代替，并解释官方原因', async (t) => {
+  for (const [reason, explanation] of [
+    ['no-hmr', '当前 profile 没有启用自动热更新，需要重启 DSH。'],
+    ['package-moved', '插件或共享依赖的加载位置发生了变化，需要重启 DSH 才能正确加载。'],
+    ['host-module', '更新涉及 DSH 自己加载的模块，需要重启 DSH 才能替换。'],
+    ['unmanaged-plugin', '更新涉及 DSH 插件管理范围之外的运行中插件，需要重启 DSH 才能替换。'],
+    ['module-comparison', 'DSH 无法核对已加载的模块和磁盘文件是否一致，需要重启 DSH 才能重新加载。'],
+    [undefined, undefined],
+  ]) {
+    await t.test(`restartReason=${reason ?? '缺失'}`, async () => {
+      const result = { application: 'restart-required', ...(reason === undefined ? {} : { restartReason: reason }) }
+      const { page, tree } = await runBatch([updateReply(result)])
+      const view = textOf(tree)
+      assert.ok(view.includes('1 个插件已更新，其中 1 个需重启 DSH 生效'))
+      assert.ok(view.includes('需重启 DSH 的更新不会因刷新页面而生效，请重启 DSH 后再查看。'))
+      assert.ok(!view.includes('先点右上角「刷新页面」'))
+      assert.ok(view.includes('pkg-00 1.0.0 → 2.0.0 · 需重启 DSH 生效'))
+      const saved = JSON.parse(page.session.get('bulkUpdate:lastRun'))
+      assert.equal(saved.outcomes[0].status, 'restart')
+      if (explanation === undefined) {
+        assert.equal(saved.outcomes[0].note, undefined, '官方未给原因时仍提示需重启，不编造原因')
+      } else {
+        assert.equal(saved.outcomes[0].note, explanation)
+        assert.ok(view.includes(explanation))
+      }
+      page.dispose()
+    })
+  }
+})
+
+test('overridden 不被当作已更新，不显示先刷新的兜底提示', async () => {
+  const { page, tree } = await runBatch([updateReply({ application: 'overridden' })])
+  const view = textOf(tree)
+  assert.ok(view.includes('0 个成功，1 个失败'))
+  assert.ok(!view.includes('先点右上角「刷新页面」'))
+  const saved = JSON.parse(page.session.get('bulkUpdate:lastRun'))
+  assert.equal(saved.outcomes[0].status, 'failed')
+  assert.equal(saved.outcomes[0].status === 'updated' || saved.outcomes[0].status === 'restart', false)
+  page.dispose()
+})
+
+test('GitHub 同版本重装遇到 restart-required 时同样保留重启原因', async () => {
+  const page = mount()
+  const pm = page.ctx.remote.pluginManager
+  const current = 'a'.repeat(40)
+  const latest = 'b'.repeat(40)
+  pm.listBundles = async () => ({
+    ok: true,
+    value: [{ name: 'pkg-00', installed: true, availability: 'profile', update: 'git', version: '1.0.0', enabled: true, source: `github:example/demo#${current}` }],
+  })
+  page.ctx.remote.pluginMarket.listIndexes = async () => ({ ok: true, value: [] })
+  page.sandbox.fetch = async (url) => {
+    if (String(url).includes('/commits?')) return { ok: true, json: async () => [{ sha: latest, commit: { author: { date: '2026-01-01T00:00:00Z' } } }] }
+    if (String(url).includes('raw.githubusercontent.com')) return { ok: true, json: async () => ({ version: '1.0.0' }) }
+    throw new Error(`unexpected network request in test: ${url}`)
+  }
+  pm.updateBundle = async () => { throw new Error('同版本新提交应走重装') }
+  pm.removeBundle = async (name) => ({ ok: true, value: { changed: true, application: 'applied', stage: 'remove', target: name } })
+  pm.installBundle = async (spec) => {
+    assert.ok(spec.includes(latest))
+    return { ok: true, value: { changed: true, application: 'restart-required', restartReason: 'no-hmr', stage: 'install', target: 'pkg-00' } }
+  }
+  page.click(page.render(), '重新检查')
+  await flushUntil(() => textOf(page.render()).includes('更新 1 个插件'))
+  page.click(page.render(), '更新 1 个插件')
+  page.click(page.render(), '开始更新')
+  await flushUntil(() => textOf(page.render()).includes('返回列表'))
+  const view = textOf(page.render())
+  assert.ok(view.includes('1 个插件已更新，其中 1 个需重启 DSH 生效'))
+  assert.ok(view.includes('当前 profile 没有启用自动热更新，需要重启 DSH。'))
+  const saved = JSON.parse(page.session.get('bulkUpdate:lastRun'))
+  assert.equal(saved.outcomes[0].status, 'restart')
+  assert.equal(saved.outcomes[0].note, '当前 profile 没有启用自动热更新，需要重启 DSH。')
   page.dispose()
 })

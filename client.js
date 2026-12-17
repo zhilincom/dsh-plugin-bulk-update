@@ -62,15 +62,21 @@ window.__ModuleLoader__.load({
         stepRestoring: '恢复旧版本…',
         stepRestoringEnabled: '恢复启用状态…',
         rowUpdated: '已更新',
-        rowRestart: '已更新，需重启',
+        rowRestart: '需重启 DSH 生效',
         rowFailed: '更新失败',
         rowCancelled: '已取消',
-        doneTitle: (ok, fail, restart) => fail === 0 ? (restart === 0 ? `全部 ${ok} 个插件已更新` : `${ok} 个插件已更新，${restart} 个需要重启后生效`) : `${ok} 个成功，${fail} 个失败`,
+        doneTitle: (ok, fail, restart) => fail === 0 ? (restart === 0 ? `全部 ${ok} 个插件已更新` : `${ok} 个插件已更新，其中 ${restart} 个需重启 DSH 生效`) : `${ok} 个成功，${fail} 个失败${restart === 0 ? '' : `，其中 ${restart} 个需重启 DSH 生效`}`,
         refreshPage: '刷新页面',
         runAgain: '返回列表',
         cancelRun: '取消',
         cancelledHint: '其余插件未更新。',
-        reloadHint: '已完成，刷新页面以加载新版本。',
+        reloadHint: '其余成功项如果还没显示新版本，先点右上角「刷新页面」；刷新后仍提示需重启 DSH 的项，再重启 DSH。',
+        restartOnlyHint: '需重启 DSH 的更新不会因刷新页面而生效，请重启 DSH 后再查看。',
+        restartReasonNoHmr: '当前 profile 没有启用自动热更新，需要重启 DSH。',
+        restartReasonPackageMoved: '插件或共享依赖的加载位置发生了变化，需要重启 DSH 才能正确加载。',
+        restartReasonHostModule: '更新涉及 DSH 自己加载的模块，需要重启 DSH 才能替换。',
+        restartReasonUnmanagedPlugin: '更新涉及 DSH 插件管理范围之外的运行中插件，需要重启 DSH 才能替换。',
+        restartReasonModuleComparison: 'DSH 无法核对已加载的模块和磁盘文件是否一致，需要重启 DSH 才能重新加载。',
         lastRunTitle: '上次批量更新',
         checkConcurrency: '同时检查',
         checkConcurrencyUnit: '项',
@@ -129,15 +135,21 @@ window.__ModuleLoader__.load({
         stepRestoring: 'Restoring previous version…',
         stepRestoringEnabled: 'Restoring enabled state…',
         rowUpdated: 'Updated',
-        rowRestart: 'Updated, restart needed',
+        rowRestart: 'Restart DSH to apply',
         rowFailed: 'Update failed',
         rowCancelled: 'Cancelled',
-        doneTitle: (ok, fail, restart) => fail === 0 ? (restart === 0 ? `All ${ok} plugins updated` : `${ok} plugins updated, ${restart} need a restart`) : `${ok} succeeded, ${fail} failed`,
+        doneTitle: (ok, fail, restart) => fail === 0 ? (restart === 0 ? `All ${ok} plugins updated` : `${ok} plugins updated; ${restart} need DSH restarted to take effect`) : `${ok} succeeded, ${fail} failed${restart === 0 ? '' : `; ${restart} of the successful updates need DSH restarted to take effect`}`,
         refreshPage: 'Reload page',
         runAgain: 'Back to list',
         cancelRun: 'Cancel',
         cancelledHint: 'The remaining plugins were not updated.',
-        reloadHint: 'Done. Reload the page to load the new versions.',
+        reloadHint: 'If another successful update is not visible yet, use “Reload page” at the top right first. If an item still says DSH must restart, restart DSH.',
+        restartOnlyHint: 'These updates need DSH restarted to take effect; reloading the page cannot apply them.',
+        restartReasonNoHmr: 'This profile does not use live reloading; restart DSH.',
+        restartReasonPackageMoved: 'The plugin or a shared dependency moved; restart DSH to load it correctly.',
+        restartReasonHostModule: 'The update affects a module DSH itself has loaded; restart DSH to replace it.',
+        restartReasonUnmanagedPlugin: 'The update affects a running plugin outside DSH plugin management; restart DSH to replace it.',
+        restartReasonModuleComparison: 'DSH could not verify that loaded modules match the files on disk; restart DSH to reload them.',
         lastRunTitle: 'Last bulk update',
         checkConcurrency: 'Check at once',
         checkConcurrencyUnit: 'items',
@@ -370,6 +382,29 @@ window.__ModuleLoader__.load({
       } catch (error) {
         return CHECK_CONCURRENCY
       }
+    }
+
+    const RESTART_REASON_KEYS = {
+      'no-hmr': 'restartReasonNoHmr',
+      'package-moved': 'restartReasonPackageMoved',
+      'host-module': 'restartReasonHostModule',
+      'unmanaged-plugin': 'restartReasonUnmanagedPlugin',
+      'module-comparison': 'restartReasonModuleComparison',
+    }
+
+    // 官方只判断 Host 是否切换到新代码；浏览器是否已显示新界面不在这个结果里。
+    // restartReason 是官方对“为什么需要重启”的解释，未知的新原因仍保留重启结论。
+    function restartNoteOf(t, reason) {
+      const key = typeof reason === 'string' ? RESTART_REASON_KEYS[reason] : undefined
+      return key === undefined ? undefined : t(key)
+    }
+
+    function outcomeStatusOf(t, status) {
+      if (status === 'updated') return t('rowUpdated')
+      if (status === 'restart') return t('rowRestart')
+      if (status === 'failed') return t('rowFailed')
+      if (status === 'cancelled') return t('rowCancelled')
+      return status ?? ''
     }
 
     function createStore() {
@@ -780,7 +815,10 @@ window.__ModuleLoader__.load({
         if (install.ok) {
           const application = install.value.application
           if (application === 'applied') return { name: row.name, from: row.version, to: row.target.version, status: 'updated' }
-          if (application === 'restart-required') return { name: row.name, from: row.version, to: row.target.version, status: 'restart' }
+          if (application === 'restart-required') {
+            const note = restartNoteOf(t, install.value.restartReason)
+            return { name: row.name, from: row.version, to: row.target.version, status: 'restart', ...note === undefined ? {} : { note } }
+          }
         }
         const detail = install.ok ? failureDetail(install.value) : install.error.message
         const restored = await restoreRow(row, index, previous)
@@ -830,7 +868,10 @@ window.__ModuleLoader__.load({
                   const value = answer.value
                   const application = value.result.application
                   if (application === 'applied') outcome = { name: row.name, from: value.from, to: value.to, status: 'updated' }
-                  else if (application === 'restart-required') outcome = { name: row.name, from: value.from, to: value.to, status: 'restart' }
+                  else if (application === 'restart-required') {
+                    const note = restartNoteOf(t, value.result.restartReason)
+                    outcome = { name: row.name, from: value.from, to: value.to, status: 'restart', ...note === undefined ? {} : { note } }
+                  }
                   else if (application === 'cancelled') outcome = { name: row.name, from: value.from, to: value.to, status: 'cancelled' }
                   else {
                     const restoreError = await restoreEnabled(row, index)
@@ -963,6 +1004,8 @@ window.__ModuleLoader__.load({
         }
 
         const detailOf = (row) => row.runError ?? row.detail
+        const outcomeLineOf = (item) =>
+          `${item.name} ${item.from ?? ''} → ${item.to ?? ''} · ${outcomeStatusOf(t, item.status)}${item.error === undefined ? '' : ` · ${item.error}`}${item.note === undefined ? '' : ` · ${item.note}`}`
 
         const progress = state.run === undefined ? undefined : state.run
         const summary = state.summary
@@ -981,16 +1024,17 @@ window.__ModuleLoader__.load({
           state.lastRun === undefined ? null : h('div', { className: 'bulkUpdate-banner' },
             h('div', { className: 'bulkUpdate-banner-title' }, t('lastRunTitle')),
             h('div', { className: 'bulkUpdate-outcomes' }, state.lastRun.outcomes.map(item => h('div', { key: item.name },
-              `${item.name} ${item.from ?? ''} → ${item.to ?? ''}`))),
+              outcomeLineOf(item)))),
             h('div', { className: 'bulkUpdate-dialog-actions' },
               h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', onClick: () => controller.dismissLastRun() }, t('runAgain')))),
           summary === undefined ? null : h('div', { className: 'bulkUpdate-banner' + (summary.fail > 0 || summary.cancelled > 0 ? ' bulkUpdate-banner-error' : '') },
             h('div', { className: 'bulkUpdate-banner-title' }, t('doneTitle')(summary.ok, summary.fail, summary.restart)),
             summary.cancelled > 0 ? h('div', { className: 'bulkUpdate-outcomes' }, t('cancelledHint')) : null,
+            summary.ok > 0 ? h('div', { className: 'bulkUpdate-outcomes' }, summary.restart === summary.ok ? t('restartOnlyHint') : t('reloadHint')) : null,
             h('div', { className: 'bulkUpdate-dialog-actions' },
               h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', onClick: () => controller.backToList() }, t('runAgain'))),
             h('div', { className: 'bulkUpdate-outcomes' }, summary.outcomes.map(item => h('div', { key: item.name },
-              `${item.name} ${item.from ?? ''} → ${item.to ?? ''}${item.error === undefined ? '' : ` · ${item.error}`}${item.note === undefined ? '' : ` · ${item.note}`}`)))),
+              outcomeLineOf(item))))),
           h('div', { className: 'bulkUpdate-toolbar' },
             h('button', { type: 'button', className: 'bulkUpdate-button bulkUpdate-button-quiet', disabled: state.checking || busy || finished, onClick: () => controller.load() },
               state.checking ? checkingLabel() : t('recheck')),

@@ -92,7 +92,7 @@ listBundles()                         → 取 update === 'git' 的包
 | 失败恢复 | Host：移除 → 安装失败/取消 → 用 `${name}@${from}` 重装旧版本，返回 `restore` | Host：用旧 `target.source` 重装，返回 `restore` | 客户端只展示失败信息，不自行重装 |
 | 进度 | Host 发 `plugin-manager/update-state` 事件，payload 带 requestId 与 step | 同一事件、同一 requestId 机制 | 订阅同一事件，按自己的 requestId 过滤，显示当前步骤 |
 | 完成后刷新 | 官方 store `load()` 重新拉 `listBundles`/`listPlugins`，registry 包再 `checkVersions` | 官方 store `load()` 重新拉列表 | 不自动刷新；整批结束后停留在汇总页，点「返回列表」才重新 `load()`（见 §6.3） |
-| HMR / 重启 | `ChangeResult.application` 为 `restart-required` 时提示重启 | 同上 | 原样展示，不自动重启 |
+| HMR / 重启 | `ChangeResult.application` 为 `restart-required` 时提示「需重启 DSH 生效」并带出 `restartReason` 的解释 | 同上 | 原样展示，不自动刷新或重启；边界与方案见 `docs/UPDATE-EFFECTS.md` |
 
 **为什么不在客户端实现其它校验**：Host 的 `updateRefusal` 已经覆盖官方包、只读包、非 profile 包、别名 spec、非 bundle、版本不兼容等情况，拒绝结果会以 `ChangeResult.error` 返回。客户端重复判断只会产生两套规则。
 
@@ -279,12 +279,13 @@ interface BulkState {
 ### 5.4 结束后的停留与刷新
 
 - 无论成功、失败还是取消，都停留在汇总页：
-  - 汇总横幅显示 `doneTitle`：「全部 N 个插件已更新」/「N 个插件已更新，M 个需要重启后生效」/「N 个成功，M 个失败」；
+  - 汇总横幅显示 `doneTitle`：「全部 N 个插件已更新」/「N 个插件已更新，其中 M 个需重启 DSH 生效」/「N 个成功，M 个失败」（有需重启项时附「其中 M 个需重启 DSH 生效」）；
   - 有取消时额外显示「其余插件未更新。」；
-  - 横幅内直接列出每个包 `名称 from → to`，失败项追加 ` · 错误`；
+  - 每条成功先按官方 `application` 分成「已更新」或「需重启 DSH 生效」；有重启原因时追加官方 `restartReason` 对应的大白话说明。其余成功项提示“界面若还没显示新版本，先点刷新；刷新后仍提示需重启 DSH 的项，再重启”；成功项全都是需重启时只提示重启 DSH；
+  - 横幅内直接列出每个包 `名称 from → to · 状态`，失败项追加 ` · 错误`，需重启项追加原因；
   - 按钮：「返回列表」；「刷新页面」统一放在页头，所有阶段都能看到并直接使用。
-- 本次汇总写入 `sessionStorage`（键 `bulkUpdate:lastRun`，内容 `{ at, ok, restart, outcomes }`），手动刷新后 tab 首次挂载时读取并展示一次性的「上次批量更新」横幅（列 outcomes，可关闭），避免刷新把结果吞掉。
-- 存在 `application === 'restart-required'` 时，汇总标题里提示「M 个需要重启后生效」。
+- 本次汇总写入 `sessionStorage`（键 `bulkUpdate:lastRun`，内容 `{ at, ok, restart, outcomes }`；outcome 的 `note` 保留重启原因），手动刷新后 tab 首次挂载时读取并展示一次性的「上次批量更新」横幅。横幅也展示每个 outcome 的状态、原因和失败详情，刷新后仍能看出哪些项需重启 DSH；可关闭。
+- `application === 'applied'` 只表示主程序侧已应用，不承诺当前浏览器已加载新界面；刷新只处理浏览器页面，不能替代 DSH 重启。`overridden` 不视为成功，不显示“先刷新”的成功提示。
 
 ---
 
@@ -332,12 +333,14 @@ for row of selectedRows (按列表顺序):
   等待结果:
     answer.ok === false                       → status 'failed'，error = answer.error.message
     result.application === 'applied'          → status 'updated'
-    result.application === 'restart-required' → status 'restart'
+    result.application === 'restart-required' → status 'restart'，并将 result.restartReason 转为 note（未知或缺失则不附原因）
     result.application === 'cancelled'        → status 'cancelled'
     其它（含 'failed' / 'overridden'）        → status 'failed'，error = failureDetail(result)
   更新 run.done 与汇总计数
 run.current = undefined
 ```
+
+GitHub 同版本重装走 `removeBundle` + `installBundle`，安装结果同样按 `application` 归类；`restart-required` 从 `install.value.restartReason` 取原因。`overridden` 与其它未列出的结果都走失败分支，不当作成功。
 
 `failureDetail(result)`：优先 `result.error.message`；否则从 `result.packageResult.output` 中找以 `dsh: ` 开头且含 `rejected` 的行，去掉前缀返回；再否则取输出最后一行（截 200 字符）；兜底「更新失败」。
 
@@ -350,8 +353,8 @@ run.current = undefined
 ### 6.3 收尾
 
 1. 不自动重新 `listBundles` 或重新检查；汇总页提供「返回列表」（全量 `load()`），「刷新页面」仍在页头常驻（`location.reload()`）。
-2. 汇总写入 `sessionStorage['bulkUpdate:lastRun']`（`{ at, ok, restart, outcomes }`），刷新后作为一次性通知展示。
-3. 汇总横幅列出每个包的 from → to 与失败详情；有 `restart` 时标题提示需要重启。
+2. 汇总写入 `sessionStorage['bulkUpdate:lastRun']`（`{ at, ok, restart, outcomes }`，outcome 的 `note` 保存官方重启原因的中文说明），刷新后作为一次性通知展示。
+3. 汇总与刷新后的「上次批量更新」横幅都列出每个包 `from → to · 状态`、失败详情、需重启原因；若存在非重启的成功项，提示先点刷新，仍有需重启 DSH 的项再重启；若成功项全部需重启，只提示重启 DSH。更新不自动刷新页面或重启 DSH。
 4. 状态从 `running` 变为 `done`，保留本次结果直到「返回列表」或手动刷新。
 
 ### 6.4 页面生命周期
@@ -376,6 +379,9 @@ run.current = undefined
 | 补丁绑定版本与已装版本不一致 | 仍提示（「与已装 X 不符」）且不自动勾选：补丁早已与包脱节，升级前应先重做补丁 |
 | `updateBundle` RPC 失败 | 行 `runStatus: 'failed'`，显示 `answer.error.message`；不认为版本已变 |
 | `ChangeResult.application === 'failed'` | 标失败并显示 `failureDetail`（Host 的 `restore` 动作不单独展示，失败详情来自 error / output） |
+| `ChangeResult.application === 'overridden'` | 不视为成功；当前按失败分支展示，不显示“先刷新”的兜底提示 |
+| `application === 'applied'` | 行标「已更新」；这只说明主程序侧已应用。界面未显示新版本时先点刷新，不保证无需刷新 |
+| `application === 'restart-required'` | 行标「需重启 DSH 生效」；有 `restartReason` 时附对应说明，未知或缺失时仍提示需重启，不用刷新代替 |
 | `failedAt === 'spec-host'` / origin 不匹配 | 当前实现不做专用中文文案，按普通失败展示 `error.message` / 输出行（见 §14） |
 | `stop-profile` 等错误 | 原样展示错误消息，不猜测 |
 | 运行中官方页面同时更新同一包 | 我们的调用会排在文件锁之后；结果以 Host 返回为准；没有自动刷新订阅，需要手动重新检查 |
@@ -484,6 +490,7 @@ run.current = undefined
 | 混合批次顺序 | 按 `listBundles()` 返回的列表顺序执行（registry 与 git 混排，不额外排序） |
 | 结束后停留 | 更新完成后不自动刷新，停留在汇总页；「刷新页面」在页头常驻；汇总经 `sessionStorage` 带到手动刷新后（§5.4） |
 | 检查并发 | registry 按浏览器本地设置 1–20 并发（默认 10，常量 `CHECK_CONCURRENCY`）；git 各索引并发拉取；执行仍串行 |
+| 生效提示 | 方案一：只按官方 `application` 与 `restartReason` 展示，保留刷新按钮作兜底；不猜插件类型，不自动刷新或重启；调研见 `docs/UPDATE-EFFECTS.md` |
 
 ---
 
@@ -506,6 +513,7 @@ run.current = undefined
 - **取消**：实现为「设置标记，当前包继续、后续包跳过」，与官方「一次更新 = 移除 + 安装」不可中途打断一致；设计原稿未明确这一点。
 - **检查并发**：设计 §6.1 原写 2 路并发，实际实现为 10 路（`CHECK_CONCURRENCY`）并让各插件索引并发拉取；只在检查阶段并发，**更新执行仍严格串行**（profile 文件锁要求）。
 - **并发设置与刷新按钮（2026-12-18）**：只让版本检查的并发可调（1–20，默认 10，浏览器 `localStorage` 保存，下次检查生效）；更新循环的串行逻辑不变。刷新按钮从汇总移到页头常驻，操作仍是 `location.reload()`。离线行为测试覆盖输入校验、持久化失败降级、实际检查并发上限、各阶段刷新入口和更新串行；未在真实 DSH 页面里做点击验收。
+- **生效提示（2026-12-18，方案一）**：`restart-required` 标「需重启 DSH 生效」并解释已知的 `restartReason`；其余成功项标「已更新」，提示先刷新再看，仍标需重启的项再重启 DSH。历史「上次批量更新」横幅也展示状态和原因。未修改 DSH 的 API；不声称能准确区分每个浏览器页面是否仍需刷新，真实页面中的桌面端行为待验收。
 - **失败原因**：Host 的 `ChangeResult.error` 可能为空（例如 pnpm 装出的版本与期望版本不符），因此失败详情优先取 `error.message`，否则从 `packageResult.output` 中提取 `dsh: … rejected …` 行，再兜底取输出最后一行。
 - **来源标签**：索引 `title` 是 `{ zh, en }` 对象，按当前语言取值后再显示，避免 `[object Object]`。
 - **最后更新时间**：官方 Host 不提供「当前已装版本发布时间」，按确认需求实现为检查阶段直连 registry 读取 `time[version]`（仅展示，不参与更新判定，失败显示 `—`）；git 包取索引条目的 `publishTimestamp`。

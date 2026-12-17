@@ -44,6 +44,17 @@ dsh plugin --profile web add github:zhilincom/dsh-plugin-bulk-update
 4. 执行期间按钮变为「取消」：点击后**当前包继续完成**，尚未开始的包被跳过并标记「已取消」（与官方「更新 = 移除 + 安装」不可中途打断一致）。
 5. 页头右侧的「刷新页面」按钮始终显示（确认弹窗的遮罩打开时先处理弹窗），只重载当前页面，不重启 DSH。更新结束后停留在汇总页，显示每个包的结果与失败原因；点「刷新页面」手动刷新（刷新后回到会话首页，打开插件页可看到「上次批量更新」横幅）。更新完成后不会自动刷新页面。
 
+## 更新后怎么确认生效
+
+结果只按 DSH 官方返回的生效信息展示，不按插件名称猜测：
+
+- **已更新**：官方已应用这次更新。如果当前页面还没显示新版本，先点页头右侧的「刷新页面」。部分界面代码可能已经由 DSH 自动热更新，这时无需额外刷新。
+- **需重启 DSH 生效**：官方明确报告 `restart-required`。刷新网页不能替代重启 DSH。若能读到官方 `restartReason`，会一并解释原因；没有原因时仍保留需重启的结论。汇总页以及手动刷新后的「上次批量更新」横幅都会保留状态和原因。
+- **已取消 / 更新失败**：不算成功；`overridden` 也按失败处理，不当作已更新。
+- 如果成功项里既有「已更新」也有「需重启 DSH 生效」，提示先刷新处理前者，仍标为需重启的再重启 DSH；如果成功项全部需重启，只提示重启 DSH，不引导你反复刷新。插件不会自动刷新页面或自动重启 DSH。
+
+完整依据、可选方案和边界见 [docs/UPDATE-EFFECTS.md](docs/UPDATE-EFFECTS.md)。
+
 ## 与官方更新逻辑的关系
 
 | 环节 | registry（npm） | git（插件索引 / GitHub） |
@@ -83,7 +94,7 @@ profile 用 pnpm 的 `patchedDependencies` 给某个包打本地补丁时，补�
 - **失败原因**：Host 的 `ChangeResult.error` 可能为空（例如 pnpm 已装版本与期望版本不符），插件会从 `packageResult.output` 中提取 `dsh: ... rejected ...` 行作为失败原因。
 - **更新失败后的回滚**：Host 的移除步骤会先把插件从 `dsh.profile.bundles` 里移除，再尝试热卸载；卸载被拒（`bundle-in-use` / `stop-profile`）时 Host 只回滚了卸载、没有回滚启用列表。本插件在失败后调用 `setBundleEnabled(name, true)` 把启用状态写回（原本停用的插件不动），失败说明里标注「已恢复启用」或「恢复启用失败」。这条只能保住插件不被停用，不能让它就地更新成功——这类插件需要命令行覆盖安装，或停用后重启再更新。
 - **取消**：只跳过尚未开始的包；正在执行的包由 Host 完成（成功或失败后自动恢复旧版本）。
-- 更新完成后是否需要**重启 Harness** 取决于包本身（`application: 'restart-required'` 时汇总会提示）。
+- 更新后的生效方式按 DSH 官方返回的 `application` 与 `restartReason` 展示，不能仅凭更新成功判断浏览器页面是否已加载新界面；详见[更新后怎么确认生效](#更新后怎么确认生效)。
 
 ## 文件结构
 
@@ -96,7 +107,8 @@ locale/zh.json       # 插件管理页显示的标题与简介（中文）
 locale/en.json       # 插件管理页显示的标题与简介（英文）
 test/smoke.test.js   # 清单、补丁、客户端契约与 README 安装命令的冒烟测试
 test/patch-bindings.test.js  # 补丁绑定的解析与合并单测
-test/client-update-settings.test.js  # 并发设置、检查上限、常驻刷新按钮与串行更新的离线行为测试
+test/client-update-settings.test.js  # 并发设置、常驻刷新、生效提示与串行更新的离线行为测试
+docs/UPDATE-EFFECTS.md  # 刷新页面与重启 DSH 的生效判定调研、方案与采用结果
 ```
 
 ### 为什么基本是纯客户端插件
